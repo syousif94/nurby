@@ -61,6 +61,9 @@ final class DesignModel {
     private(set) var selection: [Pick] = []
     /// The sketch being edited, if any (SolidCraft's active sketch, from `sketch.inspect`).
     private(set) var sketch: Sketch?
+    /// Every other sketch in the built part of the timeline, drawn in 3D on its plane (and the
+    /// open sketch's Project tool can bring their curves in).
+    private(set) var sketches: [Sketch] = []
     /// The regions of the sketch an extrude panel works on, shown on its plane in the viewport
     /// (tap to choose); nil when no panel is choosing profiles.
     var regionPick: RegionPick?
@@ -141,6 +144,12 @@ final class DesignModel {
                 sketch = Sketch(so)
             }
         }
+        // Other sketches (not the open one, nor any past the timeline marker).
+        var others: [Sketch] = []
+        for f in features where f.isSketch && !f.rolledBack && !f.failed {
+            if let o = await query("sketch.inspect", ["sketch": f.name]), let sk = Sketch(o), sk.id != sketch?.id { others.append(sk) }
+        }
+        if others != sketches { sketches = others }
         revision += 1
         if focusFeature != nil { await computeAffected() }
         if let path = workspacePath { UserDefaults.standard.set(URL(filePath: path).lastPathComponent, forKey: Self.lastKey) }
@@ -149,6 +158,11 @@ final class DesignModel {
             loadVersions()
         }
         if autosave && !previewing && viewingVersion == nil && dirty && (!features.isEmpty || path != nil) { await save() }
+        // A design whose picture went missing (saved while rolled back) gets one once it is whole.
+        if let path, viewingVersion == nil, !partlyBuilt, !meshes.isEmpty,
+           !FileManager.default.fileExists(atPath: Thumbnails.url(for: URL(filePath: path)).path) {
+            Thumbnails.save(meshes, for: URL(filePath: path))
+        }
     }
 
     /// Save to the design's file, or to a new file in Designs the first time.
@@ -166,8 +180,12 @@ final class DesignModel {
             path = obj["path"] as? String
             if let path { UserDefaults.standard.set(URL(filePath: path).lastPathComponent, forKey: Self.lastKey) }
         }
-        if let path { Thumbnails.save(meshes, for: URL(filePath: path)) }
+        if let path, !partlyBuilt { Thumbnails.save(meshes, for: URL(filePath: path)) }
     }
+
+    /// The timeline is rolled back (a sketch or an earlier step being edited): the meshes are
+    /// only part of the design, so they make no picture of it.
+    private var partlyBuilt: Bool { sketch != nil || features.contains { $0.rolledBack } }
 
     /// Run an engine command as the UI does, then refresh.
     @discardableResult
@@ -328,23 +346,27 @@ final class DesignModel {
     func editSketch(_ name: String) async { await run("sketch.edit", ["sketch": name]) }
 
     /// Lines, rectangles and circles; `construction` ones are reference geometry (dashed, not
-    /// part of any profile).
-    func addPolyline(_ points: [SIMD2<Double>], closed: Bool, construction: Bool = false) async {
-        var p: [String: Any] = ["points": points.map { [$0.x, $0.y] }, "closed": closed]
+    /// part of any profile). Points are `[x, y]` or what a snap holds on to (a point id,
+    /// `"mid:<line>"`, `"on:<curve>:x,y"`); lines drawn exactly level or upright get H/V.
+    func addPolyline(_ points: [Any], closed: Bool, construction: Bool = false) async {
+        var p: [String: Any] = ["points": points, "closed": closed, "infer": true]
         if construction { p["construction"] = true }
         await run("sketch.line", p)
     }
 
-    func addRectangle(_ a: SIMD2<Double>, _ b: SIMD2<Double>, construction: Bool = false) async {
-        var p: [String: Any] = ["p0": [a.x, a.y], "p1": [b.x, b.y]]
+    func addRectangle(_ a: Any, _ b: Any, construction: Bool = false) async {
+        var p: [String: Any] = ["p0": a, "p1": b]
         if construction { p["construction"] = true }
         await run("sketch.rectangle.two_point", p)
     }
 
+    /// A lone point (`sketch.point`), e.g. to dimension from or to build on later.
+    func addPoint(_ at: Any) async { await run("sketch.point", ["point": at]) }
+
     /// `sketch.circle.center` has no construction flag: a construction circle is drawn, then
     /// switched with `sketch.construction`.
-    func addCircle(center c: SIMD2<Double>, radius r: Double, construction: Bool = false) async {
-        let p: [String: Any] = ["center": [c.x, c.y], "radius": r]
+    func addCircle(center c: Any, radius r: Double, construction: Bool = false) async {
+        let p: [String: Any] = ["center": c, "radius": r]
         guard construction else { await run("sketch.circle.center", p); return }
         let made = await query("sketch.circle.center", p)
         if let curves = (made?["created"] as? [String: Any])?["curves"] as? [String], !curves.isEmpty {
@@ -783,6 +805,13 @@ final class DesignModel {
             if let best { await run("sketch.line", ["points": [best.0, best.1], "construction": true]) }
         }
     }
+
+    /// Bring another sketch's curve into the open sketch, linked to it (`sketch.project`
+    /// `{sketch, curve}`), as construction geometry.
+    func projectSketchCurve(sketch name: String, curve: String) async {
+        await run("sketch.project", ["refs": [["sketch": name, "curve": curve]], "construction": true])
+    }
+
     func renameFeature(_ f: Feature, to name: String) async { await run("timeline.rename", ["feature": f.name, "name": name]) }
     func addParameter(name: String, expression: String) async { await run("parameters.add", ["name": name, "expression": expression]) }
     func deleteParameter(_ name: String) async { await run("parameters.delete", ["name": name]) }
@@ -1086,6 +1115,46 @@ struct Sketch: Equatable {
 
     /// Model point for sketch coordinates.
     func world(_ p: SIMD2<Double>) -> SIMD3<Double> { origin + xDir * p.x + yDir * p.y }
+
+    /// Sketch coordinates of a model point, flattened straight onto this sketch's plane.
+    func local(_ w: SIMD3<Double>) -> SIMD2<Double> {
+        let d = w - origin
+        return SIMD2(simd_dot(d, xDir), simd_dot(d, yDir))
+    }
+
+    /// A curve as points along it, in this sketch's coordinates (circles and arcs sampled).
+    static func polyline(_ cv: Curve) -> [SIMD2<Double>] {
+        switch cv.kind {
+        case .circle:
+            return (0...48).map { i in cv.center + cv.radius * SIMD2(cos(Double(i) / 48 * 2 * .pi), sin(Double(i) / 48 * 2 * .pi)) }
+        case .arc:
+            let a0 = atan2(cv.start.y - cv.center.y, cv.start.x - cv.center.x)
+            let a1 = atan2(cv.end.y - cv.center.y, cv.end.x - cv.center.x)
+            var sweep = a1 - a0; if sweep <= 0 { sweep += 2 * .pi }
+            return (0...32).map { i in let a = a0 + sweep * Double(i) / 32; return cv.center + cv.radius * SIMD2(cos(a), sin(a)) }
+        default:
+            return [cv.start, cv.end]
+        }
+    }
+
+    /// Another sketch's curve as this sketch would get it from `sketch.project`: flattened onto
+    /// this plane, in this sketch's coordinates.
+    struct Reference: Identifiable {
+        let sketch: Int, sketchName: String, curve: String
+        let points: [SIMD2<Double>]
+        let construction: Bool
+        var id: String { "\(sketch):\(curve)" }
+    }
+
+    /// The curves of `others` that could be projected into this sketch.
+    func references(from others: [Sketch]) -> [Reference] {
+        others.filter { $0.id != id }.flatMap { o in
+            o.curves.filter { $0.kind != .other }.map { cv in
+                Reference(sketch: o.id, sketchName: o.name, curve: cv.id,
+                          points: Self.polyline(cv).map { local(o.world($0)) }, construction: cv.construction)
+            }
+        }
+    }
 }
 
 /// The regions of one sketch, for choosing which an extrude uses (`solid.extrude {profiles,

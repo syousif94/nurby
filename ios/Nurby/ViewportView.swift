@@ -34,6 +34,8 @@ struct ViewportView: UIViewRepresentable {
     /// everything (chosen ones blue); a tap inside one calls `onRegion` with its index.
     var regions: RegionPick? = nil
     var onRegion: ((Int) -> Void)? = nil
+    /// Sketches drawn on their planes over the model (thin cyan lines, construction fainter).
+    var sketches: [Sketch] = []
     var onPick: (DesignModel.Pick?) -> Void
     @Environment(\.colorScheme) private var scheme
 
@@ -63,6 +65,8 @@ struct ViewportView: UIViewRepresentable {
         root.addChildNode(bodies)
         let regions = SCNNode()
         root.addChildNode(regions)
+        let sketchLines = SCNNode()
+        root.addChildNode(sketchLines)
 
         let camera = SCNNode()
         camera.camera = SCNCamera()
@@ -89,6 +93,7 @@ struct ViewportView: UIViewRepresentable {
         c.highlight = highlight
         c.affected = affected
         c.regionsNode = regions
+        c.sketchesNode = sketchLines
         c.camera = camera
         handle?.view = view
         handle?.coordinator = c
@@ -113,6 +118,11 @@ struct ViewportView: UIViewRepresentable {
             c.regionsDark = scheme == .dark
             c.regionsNode?.childNodes.forEach { $0.removeFromParentNode() }
             if let regions { c.regionsNode?.addChildNode(Self.regionsNode(regions, dark: scheme == .dark)) }
+        }
+        if c.shownSketches != sketches {
+            c.shownSketches = sketches
+            c.sketchesNode?.childNodes.forEach { $0.removeFromParentNode() }
+            for sk in sketches { c.sketchesNode?.addChildNode(Self.sketchNode(sk)) }
         }
         (view as? SizedSCNView)?.onResize = onResize
         var reframe = false
@@ -184,6 +194,8 @@ struct ViewportView: UIViewRepresentable {
         weak var view: SCNView?
         var layoutKey: Int?
         var root: SCNNode?, bodies: SCNNode?, highlight: SCNNode?, affected: SCNNode?, camera: SCNNode?, regionsNode: SCNNode?
+        var sketchesNode: SCNNode?
+        var shownSketches: [Sketch] = []
         var regionPick: RegionPick?
         var regionsDark = false
         var onRegion: ((Int) -> Void)?
@@ -582,6 +594,34 @@ struct ViewportView: UIViewRepresentable {
             }
             return parent
         }
+    }
+
+    /// A sketch's curves on its plane, lifted a hair off it so they show on a face the sketch
+    /// lies on; normal curves cyan, construction a faint grey.
+    static func sketchNode(_ sk: Sketch) -> SCNNode {
+        let parent = SCNNode()
+        let lift = sk.normal * 0.02
+        for construction in [false, true] {
+            var pts: [SCNVector3] = []
+            for cv in sk.curves where cv.kind != .other && cv.construction == construction {
+                let poly = Sketch.polyline(cv).map { sk.world($0) + lift }
+                for i in 1..<poly.count {
+                    let a = poly[i - 1], b = poly[i]
+                    pts += [SCNVector3(Float(a.x), Float(a.y), Float(a.z)), SCNVector3(Float(b.x), Float(b.y), Float(b.z))]
+                }
+            }
+            guard !pts.isEmpty else { continue }
+            let lines = SCNGeometry(sources: [SCNGeometrySource(vertices: pts)],
+                                    elements: [SCNGeometryElement(indices: Array(0..<UInt32(pts.count)), primitiveType: .line)])
+            let m = constant(construction ? UIColor.systemGray.withAlphaComponent(0.6) : UIColor.systemCyan)
+            m.isDoubleSided = true
+            lines.materials = [m]
+            let n = SCNNode(geometry: lines)
+            n.renderingOrder = 40
+            n.categoryBitMask = 2
+            parent.addChildNode(n)
+        }
+        return parent
     }
 
     /// A sketch's regions on its plane: filled (chosen ones blue, the rest a faint cyan, all of

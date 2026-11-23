@@ -108,7 +108,7 @@ struct StudioView: View {
                          visibleWidth: 0.9, offscreen: reserved, offscreenBottom: reservedBottom, layoutKey: docked ? 1 : 0,
                          handle: viewport, onResize: { sketcher.size = $0 },
                          regions: design.sketch == nil ? design.regionPick : nil,
-                         onRegion: { design.toggleRegion($0) }) { pick in
+                         onRegion: { design.toggleRegion($0) }, sketches: design.sketches) { pick in
                 Task { await design.toggle(pick) }
             }
             .padding(.leading, -reserved)
@@ -117,14 +117,17 @@ struct StudioView: View {
 
             if let sketch = design.sketch {
                 ZStack {
-                    SketchCanvas(sketch: sketch, controller: sketcher)
-                    SketchTouchLayer(controller: sketcher, sketch: sketch,
-                                     commitChain: { pts, closed in Task { await design.addPolyline(pts, closed: closed, construction: sketcher.construction) } },
-                                     commitRect: { a, b in Task { await design.addRectangle(a, b, construction: sketcher.construction) } },
-                                     commitCircle: { c, r in Task { await design.addCircle(center: c, radius: r, construction: sketcher.construction) } },
+                    let references = sketch.references(from: design.sketches)
+                    SketchCanvas(sketch: sketch, controller: sketcher, references: references)
+                    SketchTouchLayer(controller: sketcher, sketch: sketch, references: references,
+                                     commitChain: { pts, closed in Task { await design.addPolyline(pts.map { $0.arg() }, closed: closed, construction: sketcher.construction) } },
+                                     commitRect: { a, b in Task { await design.addRectangle(a.arg(ids: false), b.arg(ids: false), construction: sketcher.construction) } },
+                                     commitCircle: { c, r in Task { await design.addCircle(center: c.arg(), radius: r, construction: sketcher.construction) } },
+                                     commitPoint: { p in Task { await design.addPoint(p.arg()) } },
                                      project: { at, view in
                                          if let pick = viewport.pick(at: at, in: view) { Task { await design.project(pick) } }
-                                     })
+                                     },
+                                     projectReference: { r in Task { await design.projectSketchCurve(sketch: r.sketchName, curve: r.curve) } })
                 }
                 .padding(.leading, -reserved)
                 .padding(.top, -reservedBottom)
@@ -194,11 +197,11 @@ struct StudioView: View {
             }
         }
         .onChange(of: design.sketch.map { "\($0.id) \($0.name)" }) { _, key in
-            sketcher.picked = []; sketcher.chain = []; sketcher.drag = nil
+            sketcher.picked = []; sketcher.chain = []; sketcher.drag = nil; sketcher.marker = nil
             if key != nil { sketcher.fit(design.sketch, in: visibleArea); closePanel() }
         }
         .onChange(of: design.originIDs) { _, ids in if !ids.isEmpty && panel == nil { drawerTab = .features } }
-        .onChange(of: design.sketch?.points) { _, pts in sketcher.snapPoints = pts ?? [] }
+        .onChange(of: design.sketch, initial: true) { _, sk in sketcher.sketch = sk }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
             screen = size
             if size.width != layoutSize.width || size.height >= layoutSize.height {

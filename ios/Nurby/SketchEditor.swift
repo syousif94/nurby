@@ -7,18 +7,18 @@ import simd
 @MainActor @Observable
 final class SketchController {
     enum Tool: String, CaseIterable, Identifiable {
-        case line, rectangle, circle, select, project
+        case line, rectangle, circle, point, select, project
         var id: String { rawValue }
-        var label: String { self == .project ? "Project model edges and faces" : rawValue.capitalized }
+        var label: String { self == .project ? "Project (bring model edges, faces or other sketches in)" : rawValue.capitalized }
         var symbol: String {
             switch self {
-            case .line: "line.diagonal"; case .rectangle: "rectangle"; case .circle: "circle"
+            case .line: "line.diagonal"; case .rectangle: "rectangle"; case .circle: "circle"; case .point: "smallcircle.filled.circle"
             case .select: "hand.point.up.left"; case .project: "cube.transparent"
             }
         }
     }
 
-    var tool: Tool = .rectangle { didSet { chain = []; drag = nil } }
+    var tool: Tool = .rectangle { didSet { chain = []; drag = nil; marker = nil } }
     /// New lines, rectangles and circles are construction geometry (dashed; reference only, never
     /// part of a profile).
     var construction = false
@@ -27,10 +27,13 @@ final class SketchController {
     var ppm = 4.0
     var size = CGSize.zero
     /// Points of a line chain being drawn (committed on Done or when it closes).
-    var chain: [SIMD2<Double>] = []
+    var chain: [Snap] = []
     /// A rectangle or circle being dragged out: start and current point.
-    var drag: (SIMD2<Double>, SIMD2<Double>)?
-    var hover: SIMD2<Double>?
+    var drag: (Snap, Snap)?
+    /// Where the line being aimed would end.
+    var hover: Snap?
+    /// The last tapped snap, shown until the next touch (taps have no hover to show it on).
+    var marker: Snap?
     /// Picked curves and points (SolidCraft ids: `l1`, `c2`, `p3`, `c1.center`, `origin`), a
     /// line's middle (`mid:l1`) or a sketch axis (`x`, `y`), in the order they were tapped.
     var picked: [String] = []
@@ -39,8 +42,38 @@ final class SketchController {
         if let i = picked.firstIndex(of: id) { picked.remove(at: i) } else { picked.append(id) }
     }
 
-    /// Points snapped to in the sketch (existing points), set from the design's sketch.
-    var snapPoints: [SIMD2<Double>] = []
+    /// The open sketch, for snapping (set from the design's sketch).
+    var sketch: Sketch?
+
+    /// Where a touch lands and what it holds on to. A point snapped to an existing point, a
+    /// line's middle or a curve becomes that in SolidCraft (`ref`: a point id, `"mid:<line>"`,
+    /// `"on:<curve>:x,y"`), so it stays there when the sketch changes; otherwise it is a plain
+    /// position, lined up with other points (`guides`) or on the grid.
+    struct Snap {
+        enum Kind { case point, midpoint, center, onCurve, aligned, grid }
+        var at: SIMD2<Double>
+        var ref: String? = nil
+        var kind: Kind
+        /// Points this one is lined up with, horizontally or vertically (dotted guides to them).
+        var guides: [SIMD2<Double>] = []
+
+        /// The point argument for a drawing command. `ids`: the command takes existing point ids
+        /// (a rectangle's corners don't, but land exactly on the point, which ties them anyway).
+        func arg(ids: Bool = true) -> Any {
+            if let ref, ids || ref.hasPrefix("mid:") || ref.hasPrefix("on:") { return ref }
+            return [at.x, at.y]
+        }
+        var label: String? {
+            switch kind {
+            case .point: "Point"; case .midpoint: "Midpoint"; case .center: "Centre"; case .onCurve: "On curve"
+            case .aligned, .grid: nil
+            }
+        }
+        var holds: Bool { ref != nil }
+    }
+
+    /// Lines long enough on screen to show (and snap to) their middle.
+    func midpointLines(_ sk: Sketch) -> [Sketch.Curve] { sk.curves.filter { $0.kind == .line && $0.length * ppm > 24 } }
     /// The dimension whose value is being changed (tapped label).
     var editingDimension: DimensionMark?
 
@@ -272,13 +305,64 @@ final class SketchController {
         return 1000
     }
 
-    /// A touch in sketch coordinates: on an existing point within 14 pt, else on the grid.
-    func snapped(_ s: CGPoint) -> SIMD2<Double> {
+    /// A touch in sketch coordinates, snapped: to an existing point (ends, centres, the origin)
+    /// within 14 pt, a line's middle within 12 pt, a curve within 9 pt; otherwise lined up
+    /// with a nearby point's x and/or y (within 8 pt), the rest on the grid.
+    func snap(_ s: CGPoint) -> Snap {
         let raw = sketchPoint(s)
-        let near = (snapPoints + chain).min { simd_distance($0, raw) < simd_distance($1, raw) }
-        if let near, simd_distance(near, raw) * ppm < 14 { return near }
+        func px(_ p: SIMD2<Double>) -> Double { simd_distance(p, raw) * ppm }
+        // Closing a chain on its first point.
+        if chain.count >= 3, let first = chain.first, px(first.at) < 14 { return first }
+        var candidates = chain.map(\.at)
+        if let sk = sketch {
+            let ids = sk.points.indices.filter { $0 < sk.pointIDs.count }
+            if let i = ids.filter({ px(sk.points[$0]) < 14 }).min(by: { px(sk.points[$0]) < px(sk.points[$1]) }) {
+                let id = sk.pointIDs[i]
+                return Snap(at: sk.points[i], ref: id, kind: id.hasSuffix(".center") ? .center : .point)
+            }
+            let lines = midpointLines(sk)
+            if let l = lines.min(by: { px(($0.start + $0.end) / 2) < px(($1.start + $1.end) / 2) }), px((l.start + l.end) / 2) < 12 {
+                return Snap(at: (l.start + l.end) / 2, ref: "mid:" + l.id, kind: .midpoint)
+            }
+            if let (cv, foot) = sk.curves.compactMap({ cv in Self.nearest(raw, on: cv).map { (cv, $0) } })
+                .min(by: { px($0.1) < px($1.1) }), px(foot) < 9 {
+                let ref = String(format: "on:%@:%.6f,%.6f", cv.id, foot.x, foot.y)
+                return Snap(at: foot, ref: ref, kind: .onCurve)
+            }
+            candidates += sk.points + lines.map { ($0.start + $0.end) / 2 }
+        }
+        // Lined up with another point, else on the grid.
         let g = gridStep
-        return SIMD2((raw.x / g).rounded() * g, (raw.y / g).rounded() * g)
+        var at = SIMD2((raw.x / g).rounded() * g, (raw.y / g).rounded() * g)
+        var guides: [SIMD2<Double>] = []
+        if let q = candidates.filter({ abs($0.x - raw.x) * ppm < 8 }).min(by: { abs($0.x - raw.x) < abs($1.x - raw.x) }) {
+            at.x = q.x; guides.append(q)
+        }
+        if let q = candidates.filter({ abs($0.y - raw.y) * ppm < 8 }).min(by: { abs($0.y - raw.y) < abs($1.y - raw.y) }) {
+            at.y = q.y; guides.append(q)
+        }
+        return Snap(at: at, kind: guides.isEmpty ? .grid : .aligned, guides: guides)
+    }
+
+    /// The point of a line, circle or arc nearest `p` (nil past an arc's ends).
+    static func nearest(_ p: SIMD2<Double>, on cv: Sketch.Curve) -> SIMD2<Double>? {
+        switch cv.kind {
+        case .line:
+            let d = cv.end - cv.start, l2 = simd_length_squared(d)
+            guard l2 > 0 else { return nil }
+            return cv.start + d * max(0, min(1, simd_dot(p - cv.start, d) / l2))
+        case .circle, .arc:
+            let v = p - cv.center, l = simd_length(v)
+            guard l > 1e-9, cv.radius > 0 else { return nil }
+            if cv.kind == .arc {
+                let a0 = atan2(cv.start.y - cv.center.y, cv.start.x - cv.center.x)
+                var sweep = atan2(cv.end.y - cv.center.y, cv.end.x - cv.center.x) - a0; if sweep <= 0 { sweep += 2 * .pi }
+                var a = atan2(v.y, v.x) - a0; while a < 0 { a += 2 * .pi }
+                if a > sweep { return nil }
+            }
+            return cv.center + v / l * cv.radius
+        case .other: return nil
+        }
     }
 
     /// Fit the sketch's curves (or a 100 mm area by its origin) into `visible`, the part of
@@ -304,6 +388,8 @@ final class SketchController {
 struct SketchCanvas: View {
     let sketch: Sketch
     let controller: SketchController
+    /// Other sketches' curves flattened onto this plane: shown (dashed purple) with Project, to tap.
+    var references: [Sketch.Reference] = []
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
@@ -327,6 +413,16 @@ struct SketchCanvas: View {
             axes = Path()
             axes.move(to: c.screen(SIMD2(0, lo.y))); axes.addLine(to: c.screen(SIMD2(0, hi.y)))
             ctx.stroke(axes, with: .color(py ? Theme.selected : .green.opacity(0.45)), lineWidth: py ? 3 : 1)
+
+            // With Project, other sketches' curves as they'd come in: tap one to bring it in.
+            if c.tool == .project {
+                for r in references where r.points.count > 1 {
+                    var p = Path()
+                    p.move(to: c.screen(r.points[0]))
+                    for q in r.points.dropFirst() { p.addLine(to: c.screen(q)) }
+                    ctx.stroke(p, with: .color(Self.projected.opacity(0.45)), style: StrokeStyle(lineWidth: 1.5, dash: [3, 3]))
+                }
+            }
 
             // Curves
             for cv in sketch.curves {
@@ -353,9 +449,9 @@ struct SketchCanvas: View {
                 ctx.stroke(p, with: .color(picked ? Theme.selected : cv.projected ? Self.projected : ink),
                            style: StrokeStyle(lineWidth: picked ? 3.5 : cv.construction ? 1.5 : 2, dash: cv.construction ? [6, 4] : []))
             }
-            // Line middles, pickable with Select (to tie a point to the middle of an edge).
-            if c.tool == .select {
-                for cv in sketch.curves where cv.kind == .line && cv.length * c.ppm > 30 {
+            // Line middles: pickable with Select, snapped to by the drawing tools.
+            if c.tool != .project {
+                for cv in c.midpointLines(sketch) {
                     let m = c.screen((cv.start + cv.end) / 2), r: CGFloat = c.picked.contains("mid:" + cv.id) ? 6 : 3.5
                     var d = Path()
                     d.move(to: CGPoint(x: m.x, y: m.y - r)); d.addLine(to: CGPoint(x: m.x + r, y: m.y))
@@ -418,31 +514,69 @@ struct SketchCanvas: View {
             let pending = Color.accentColor
             if !c.chain.isEmpty {
                 var p = Path()
-                p.move(to: c.screen(c.chain[0]))
-                for q in c.chain.dropFirst() { p.addLine(to: c.screen(q)) }
-                if let h = c.hover { p.addLine(to: c.screen(h)) }
+                p.move(to: c.screen(c.chain[0].at))
+                for q in c.chain.dropFirst() { p.addLine(to: c.screen(q.at)) }
+                if let h = c.hover { p.addLine(to: c.screen(h.at)) }
                 ctx.stroke(p, with: .color(pending), style: StrokeStyle(lineWidth: 2, dash: [5, 3]))
-                for q in c.chain { let s = c.screen(q); ctx.fill(Path(ellipseIn: CGRect(x: s.x - 4, y: s.y - 4, width: 8, height: 8)), with: .color(pending)) }
-                if let h = c.hover, let last = c.chain.last { label(&ctx, String(format: "%.1f mm", simd_distance(last, h)), at: c.screen(h)) }
+                for q in c.chain { let s = c.screen(q.at); ctx.fill(Path(ellipseIn: CGRect(x: s.x - 4, y: s.y - 4, width: 8, height: 8)), with: .color(pending)) }
+                if let h = c.hover, let last = c.chain.last {
+                    let d = h.at - last.at
+                    let axis = abs(d.y) < 1e-9 && abs(d.x) > 1e-9 ? "  H" : abs(d.x) < 1e-9 && abs(d.y) > 1e-9 ? "  V" : ""
+                    label(&ctx, String(format: "%.1f mm", simd_length(d)) + axis, at: c.screen(h.at))
+                }
             }
             if let (a, b) = c.drag {
                 var p = Path()
                 if c.tool == .circle {
-                    let r = simd_distance(a, b) * c.ppm, o = c.screen(a)
+                    let r = simd_distance(a.at, b.at) * c.ppm, o = c.screen(a.at)
                     p.addEllipse(in: CGRect(x: o.x - r, y: o.y - r, width: 2 * r, height: 2 * r))
-                    label(&ctx, String(format: "⌀ %.1f mm", 2 * simd_distance(a, b)), at: c.screen(b))
+                    label(&ctx, String(format: "⌀ %.1f mm", 2 * simd_distance(a.at, b.at)), at: c.screen(b.at))
                 } else {
-                    let sa = c.screen(a), sb = c.screen(b)
+                    let sa = c.screen(a.at), sb = c.screen(b.at)
                     p.addRect(CGRect(x: min(sa.x, sb.x), y: min(sa.y, sb.y), width: abs(sb.x - sa.x), height: abs(sb.y - sa.y)))
-                    label(&ctx, String(format: "%.1f × %.1f mm", abs(b.x - a.x), abs(b.y - a.y)), at: sb)
+                    label(&ctx, String(format: "%.1f × %.1f mm", abs(b.at.x - a.at.x), abs(b.at.y - a.at.y)), at: sb)
                 }
                 ctx.stroke(p, with: .color(pending), style: StrokeStyle(lineWidth: 2, dash: [5, 3]))
+            }
+
+            // What the finger is snapped to: a marker for the kind, its name, and dotted guides
+            // to the points it lines up with.
+            var shown: [CGPoint: SketchController.Snap] = [:]
+            for snap in [c.hover, c.drag?.0, c.drag?.1, c.marker].compactMap({ $0 }) { shown[c.screen(snap.at)] = snap }
+            for (s, snap) in shown {
+                for g in snap.guides {
+                    var guide = Path()
+                    guide.move(to: c.screen(g)); guide.addLine(to: s)
+                    ctx.stroke(guide, with: .color(Self.snapColor.opacity(0.7)), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
+                }
+                var m = Path()
+                switch snap.kind {
+                case .point: m.addEllipse(in: CGRect(x: s.x - 7, y: s.y - 7, width: 14, height: 14))
+                case .center:
+                    m.addEllipse(in: CGRect(x: s.x - 7, y: s.y - 7, width: 14, height: 14))
+                    m.move(to: CGPoint(x: s.x - 4, y: s.y)); m.addLine(to: CGPoint(x: s.x + 4, y: s.y))
+                    m.move(to: CGPoint(x: s.x, y: s.y - 4)); m.addLine(to: CGPoint(x: s.x, y: s.y + 4))
+                case .midpoint:
+                    m.move(to: CGPoint(x: s.x, y: s.y - 8)); m.addLine(to: CGPoint(x: s.x + 8, y: s.y))
+                    m.addLine(to: CGPoint(x: s.x, y: s.y + 8)); m.addLine(to: CGPoint(x: s.x - 8, y: s.y)); m.closeSubpath()
+                case .onCurve:
+                    m.move(to: CGPoint(x: s.x - 5, y: s.y - 5)); m.addLine(to: CGPoint(x: s.x + 5, y: s.y + 5))
+                    m.move(to: CGPoint(x: s.x - 5, y: s.y + 5)); m.addLine(to: CGPoint(x: s.x + 5, y: s.y - 5))
+                case .aligned, .grid: break
+                }
+                ctx.stroke(m, with: .color(Self.snapColor), lineWidth: 2)
+                if let text = snap.label {
+                    ctx.draw(Text(text).font(.caption2.weight(.semibold)).foregroundStyle(Self.snapColor),
+                             at: CGPoint(x: s.x + 12, y: s.y - 14), anchor: .leading)
+                }
             }
         }
         .allowsHitTesting(false)
     }
 
     static let projected = Color.purple
+    /// Snap markers and alignment guides.
+    static let snapColor = Color.orange
 
     private func label(_ ctx: inout GraphicsContext, _ text: String, at p: CGPoint) {
         ctx.draw(Text(text).font(.caption.monospacedDigit().weight(.semibold)).foregroundStyle(.primary), at: CGPoint(x: p.x + 14, y: p.y - 16), anchor: .leading)
@@ -454,11 +588,16 @@ struct SketchCanvas: View {
 struct SketchTouchLayer: UIViewRepresentable {
     let controller: SketchController
     let sketch: Sketch
-    var commitChain: (_ points: [SIMD2<Double>], _ closed: Bool) -> Void
-    var commitRect: (SIMD2<Double>, SIMD2<Double>) -> Void
-    var commitCircle: (SIMD2<Double>, Double) -> Void
+    var references: [Sketch.Reference] = []
+    var commitChain: (_ points: [SketchController.Snap], _ closed: Bool) -> Void
+    var commitRect: (SketchController.Snap, SketchController.Snap) -> Void
+    var commitCircle: (_ center: SketchController.Snap, _ radius: Double) -> Void
+    /// Point tool: a lone sketch point (held on a line's middle or a curve when snapped there).
+    var commitPoint: (SketchController.Snap) -> Void = { _ in }
     /// Project tool: the model edge or face under a point of this view goes into the sketch.
     var project: (CGPoint, UIView) -> Void = { _, _ in }
+    /// Project tool on another sketch's curve: bring that curve in.
+    var projectReference: (Sketch.Reference) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -507,14 +646,20 @@ struct SketchTouchLayer: UIViewRepresentable {
                 c.editingDimension = m
                 return
             }
+            c.marker = nil
             switch c.tool {
             case .line:
-                let p = c.snapped(at)
-                if c.chain.count >= 3, simd_distance(p, c.chain[0]) * c.ppm < 14 {
+                let p = c.snap(at)
+                if c.chain.count >= 3, simd_distance(p.at, c.chain[0].at) * c.ppm < 14 {
                     parent.commitChain(c.chain, true); c.chain = []; c.hover = nil
-                } else if c.chain.last != p {
-                    c.chain.append(p); c.hover = nil
+                } else if c.chain.last?.at != p.at {
+                    c.chain.append(p); c.hover = nil; c.marker = p
                 }
+            case .point:
+                let p = c.snap(at)
+                // An existing point is already there.
+                if p.kind != .point && p.kind != .center { parent.commitPoint(p) }
+                c.marker = p
             case .select:
                 // Points (ends, centres, the origin) win over line middles, which win over the
                 // curves through them; the sketch's axes come last.
@@ -529,7 +674,12 @@ struct SketchTouchLayer: UIViewRepresentable {
                 let axis = [("x", abs(raw.y) * c.ppm), ("y", abs(raw.x) * c.ppm)].filter { $0.1 < 12 }.min { $0.1 < $1.1 }
                 if let id = point?.0 ?? mid?.0 ?? curve?.0 ?? axis?.0 { c.togglePick(id) } else { c.picked = [] }
             case .project:
-                if let v = g.view { parent.project(at, v) }
+                // Another sketch's curve within reach wins over the model behind it.
+                let raw = c.sketchPoint(at)
+                let near = parent.references.map { r in
+                    (r, zip(r.points, r.points.dropFirst()).map { segment(raw, $0, $1) }.min() ?? .infinity)
+                }.filter { $0.1 * c.ppm < 14 }.min { $0.1 < $1.1 }
+                if let r = near?.0 { parent.projectReference(r) } else if let v = g.view { parent.project(at, v) }
             default: break
             }
         }
@@ -537,7 +687,8 @@ struct SketchTouchLayer: UIViewRepresentable {
         @objc func draw(_ g: UIPanGestureRecognizer) {
             // A pan is recognised after the finger has moved a little; start where it went down.
             let at = g.state == .began ? (down ?? g.location(in: g.view)) : g.location(in: g.view)
-            let p = c.snapped(at)
+            let p = c.snap(at)
+            c.marker = nil
             switch c.tool {
             case .rectangle, .circle:
                 switch g.state {
@@ -545,8 +696,8 @@ struct SketchTouchLayer: UIViewRepresentable {
                 case .changed: if let d = c.drag { c.drag = (d.0, p) }
                 case .ended:
                     if let (a, b) = c.drag {
-                        if c.tool == .rectangle, abs(b.x - a.x) > 1e-6, abs(b.y - a.y) > 1e-6 { parent.commitRect(a, b) }
-                        if c.tool == .circle, simd_distance(a, b) > 1e-6 { parent.commitCircle(a, simd_distance(a, b)) }
+                        if c.tool == .rectangle, abs(b.at.x - a.at.x) > 1e-6, abs(b.at.y - a.at.y) > 1e-6 { parent.commitRect(a, b) }
+                        if c.tool == .circle, simd_distance(a.at, b.at) > 1e-6 { parent.commitCircle(a, simd_distance(a.at, b.at)) }
                     }
                     c.drag = nil
                 default: c.drag = nil
@@ -557,8 +708,8 @@ struct SketchTouchLayer: UIViewRepresentable {
                 case .began, .changed:
                     if c.chain.isEmpty, g.state == .began { c.chain = [p]; strokeStartedChain = true } else { c.hover = p }
                 case .ended:
-                    if let h = c.hover, c.chain.last != h {
-                        if c.chain.count >= 3, simd_distance(h, c.chain[0]) * c.ppm < 14 {
+                    if let h = c.hover, c.chain.last?.at != h.at {
+                        if c.chain.count >= 3, simd_distance(h.at, c.chain[0].at) * c.ppm < 14 {
                             parent.commitChain(c.chain, true); c.chain = []
                         } else { c.chain.append(h) }
                     }
@@ -568,6 +719,15 @@ struct SketchTouchLayer: UIViewRepresentable {
                     c.hover = nil
                     if strokeStartedChain { c.chain = [] }
                     strokeStartedChain = false
+                }
+            case .point:
+                // Drag to find the spot (the marker follows), lift to place the point.
+                switch g.state {
+                case .began, .changed: c.hover = p
+                case .ended:
+                    if p.kind != .point && p.kind != .center { parent.commitPoint(p) }
+                    c.hover = nil
+                default: c.hover = nil
                 }
             case .select, .project: break
             }
@@ -593,6 +753,12 @@ struct SketchTouchLayer: UIViewRepresentable {
             g.scale = 1
             let after = c.sketchPoint(at)
             c.center += before - after
+        }
+
+        private func segment(_ p: SIMD2<Double>, _ a: SIMD2<Double>, _ b: SIMD2<Double>) -> Double {
+            let d = b - a, l2 = simd_length_squared(d)
+            let t = l2 == 0 ? 0 : max(0, min(1, simd_dot(p - a, d) / l2))
+            return simd_distance(p, a + d * t)
         }
 
         private func distance(_ p: SIMD2<Double>, _ cv: Sketch.Curve) -> Double {
@@ -627,56 +793,23 @@ struct SketchBar: View {
             .buttonStyle(OpButtonStyle(name: "Cancel sketch", highlight: false))
             .accessibilityLabel("Cancel sketch")
             Divider().frame(height: 28)
-            ForEach(SketchController.Tool.allCases) { t in
-                Button { controller.tool = t } label: {
-                    Image(systemName: t.symbol).font(.system(size: 18)).frame(width: 38, height: 44)
-                        .background(controller.tool == t ? Theme.accent.opacity(0.18) : .clear, in: .rect(cornerRadius: 16))
-                        .foregroundStyle(controller.tool == t ? Theme.accent : .primary)
-                }
-                .buttonStyle(OpButtonStyle(name: t.label, highlight: false))
-                .accessibilityLabel(t.label)
+            // The tools scroll sideways when the bar is narrower than they are.
+            ViewThatFits(in: .horizontal) {
+                tools
+                ScrollView(.horizontal) { tools }
+                    .scrollIndicators(.hidden)
+                    .scrollEdgeEffectStyle(.soft, for: .horizontal)
             }
-            // Construction mode: what's drawn next is reference geometry.
-            Button { controller.construction.toggle() } label: {
-                Image(systemName: "square.dashed").font(.system(size: 18)).frame(width: 38, height: 44)
-                    .background(controller.construction ? Theme.accent.opacity(0.18) : .clear, in: .rect(cornerRadius: 16))
-                    .foregroundStyle(controller.construction ? Theme.accent : .primary)
-            }
-            .buttonStyle(OpButtonStyle(name: "Construction", highlight: false))
-            .accessibilityLabel("Construction geometry")
-            .accessibilityValue(controller.construction ? "On" : "Off")
-            Divider().frame(height: 28)
+            // Ends the line being drawn (pinned, so it is never scrolled out of sight).
             if controller.tool == .line && controller.chain.count >= 2 {
                 Button("Done") {
                     let pts = controller.chain
-                    controller.chain = []
+                    controller.chain = []; controller.marker = nil
                     let construction = controller.construction
-                    Task { await design.addPolyline(pts, closed: false, construction: construction) }
+                    Task { await design.addPolyline(pts.map { $0.arg() }, closed: false, construction: construction) }
                 }
                 .font(.subheadline.weight(.semibold))
             }
-            Button { startDimension() } label: { Image(systemName: "ruler").frame(width: 36, height: 44) }
-                .buttonStyle(OpButtonStyle(name: "Dimension", highlight: false))
-                .disabled(!canDimension).accessibilityLabel("Dimension")
-            Menu {
-                let rules = self.rules
-                if rules.isEmpty {
-                    Text(controller.picked.isEmpty ? "Pick points, line middles, curves or axes with Select." : "Nothing to constrain between these.")
-                }
-                ForEach(rules) { r in
-                    Button(r.title, systemImage: r.symbol) {
-                        controller.picked = []
-                        Task { await design.sketchCommand(r.command, r.params) }
-                    }
-                }
-            } label: { Image(systemName: "link").frame(width: 36, height: 44) }
-                .accessibilityLabel("Constrain")
-            Button {
-                let ids = deletable; controller.picked = []
-                Task { await design.deleteSketchCurves(ids) }
-            } label: { Image(systemName: "trash").frame(width: 36, height: 44) }
-                .buttonStyle(OpButtonStyle(name: "Delete", highlight: false))
-                .disabled(deletable.isEmpty).accessibilityLabel("Delete")
             Divider().frame(height: 28)
             Button { Task { await design.finishSketch() } } label: {
                 Image(systemName: "checkmark").font(.system(size: 16, weight: .bold)).foregroundStyle(.white)
@@ -691,6 +824,15 @@ struct SketchBar: View {
         .glassEffect(in: .capsule)
         .overlay(alignment: .topLeading) {
             // Why the last sketch change was refused (an over-constraint, a conflict…).
+            if design.error == nil && controller.tool == .project {
+                Text("Tap a model edge or face, or another sketch's dashed curve, to bring it in as purple reference geometry. It follows its source and can be snapped to, dimensioned and constrained to.")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .glassEffect(in: .rect(cornerRadius: 14))
+                    .frame(maxWidth: 420, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .alignmentGuide(.top) { $0[.bottom] + 8 }
+            }
             if let e = design.error {
                 Text(e).font(.caption).foregroundStyle(Theme.conflict).lineLimit(3)
                     .padding(.horizontal, 12).padding(.vertical, 6)
@@ -733,6 +875,54 @@ struct SketchBar: View {
         .onChange(of: controller.editingDimension?.id) { _, id in
             if id != nil { editText = controller.editingDimension?.expression ?? "" }
         }
+    }
+
+    /// Drawing tools, construction toggle, Done, dimension, constrain and delete.
+    private var tools: some View {
+        HStack(spacing: 4) {
+            ForEach(SketchController.Tool.allCases) { t in
+                Button { controller.tool = t } label: {
+                    Image(systemName: t.symbol).font(.system(size: 18)).frame(width: 38, height: 44)
+                        .background(controller.tool == t ? Theme.accent.opacity(0.18) : .clear, in: .rect(cornerRadius: 16))
+                        .foregroundStyle(controller.tool == t ? Theme.accent : .primary)
+                }
+                .buttonStyle(OpButtonStyle(name: t.label, highlight: false))
+                .accessibilityLabel(t.label)
+            }
+            // Construction mode: what's drawn next is reference geometry.
+            Button { controller.construction.toggle() } label: {
+                Image(systemName: "square.dashed").font(.system(size: 18)).frame(width: 38, height: 44)
+                    .background(controller.construction ? Theme.accent.opacity(0.18) : .clear, in: .rect(cornerRadius: 16))
+                    .foregroundStyle(controller.construction ? Theme.accent : .primary)
+            }
+            .buttonStyle(OpButtonStyle(name: "Construction", highlight: false))
+            .accessibilityLabel("Construction geometry")
+            .accessibilityValue(controller.construction ? "On" : "Off")
+            Divider().frame(height: 28)
+            Button { startDimension() } label: { Image(systemName: "ruler").frame(width: 36, height: 44) }
+                .buttonStyle(OpButtonStyle(name: "Dimension", highlight: false))
+                .disabled(!canDimension).accessibilityLabel("Dimension")
+            Menu {
+                let rules = self.rules
+                if rules.isEmpty {
+                    Text(controller.picked.isEmpty ? "Pick points, line middles, curves or axes with Select." : "Nothing to constrain between these.")
+                }
+                ForEach(rules) { r in
+                    Button(r.title, systemImage: r.symbol) {
+                        controller.picked = []
+                        Task { await design.sketchCommand(r.command, r.params) }
+                    }
+                }
+            } label: { Image(systemName: "link").frame(width: 36, height: 44) }
+                .accessibilityLabel("Constrain")
+            Button {
+                let ids = deletable; controller.picked = []
+                Task { await design.deleteSketchCurves(ids) }
+            } label: { Image(systemName: "trash").frame(width: 36, height: 44) }
+                .buttonStyle(OpButtonStyle(name: "Delete", highlight: false))
+                .disabled(deletable.isEmpty).accessibilityLabel("Delete")
+        }
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     private var pickedCurves: [Sketch.Curve] { controller.picked.compactMap { id in sketch.curves.first { $0.id == id } } }

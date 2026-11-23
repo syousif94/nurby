@@ -54,6 +54,8 @@ Done: SolidCraft builds for iOS and runs in-process; the agent models through it
 viewport shows display meshes (SceneKit); features, parameters, undo/redo and STEP/STL/3MF export work.
 Designs autosave after every change to Documents/Designs/*.sc (visible in the Files app) and the last
 one is offered on the start page (recent designs with thumbnails, new, import, start-with-a-prompt).
+Thumbnails are only drawn from a fully built timeline (not while a sketch or earlier step is open, `partlyBuilt`);
+a missing one is redrawn the next time the design is open and whole.
 Tapping a face or edge selects it (SolidCraft `select.set`, green highlight, chip in the composer) and
 the agent gets the selection with the next message.
 Manual modelling: new sketch on XY/XZ/YZ or a picked face, line/rectangle/circle tools with snapping,
@@ -106,11 +108,17 @@ perpendicular, collinear, equal, tangent, concentric, symmetric, fix) as `sketch
 toggle draws construction geometry (`construction:true`; circles via `sketch.construction` afterwards) and
 "Make construction" flips picks. The Project tool (cube) taps a model edge/face into the sketch as construction
 (`sketch.project`, purple); a 4-line face also gets a construction diagonal whose middle is the face centre.
+Other sketches (`DesignModel.sketches`, built part of the timeline) are drawn on their planes in 3D (`ViewportView.sketchNode`);
+with Project they also show flattened onto the open sketch as dashed purple (`Sketch.references`) and a tap brings
+one in (`sketch.project {sketch, curve}`). The sketch bar's tools scroll (`ViewThatFits`) between the pinned ✕ and ✓ (Done for a line chain is pinned too).
+Snapping (`SketchController.snap`): existing points (ids) > line midpoints (`"mid:<line>"`, held there) > on a curve
+(`"on:<curve>:x,y"`, held on it) > lined up with another point's x/y (dotted orange guides) > grid; an orange marker and
+label show the snap. The Point tool places `sketch.point`. Lines go in with `infer:true` (exactly level/upright → H/V).
 Extrude regions: the extrude panel lists the sketch's regions (`Studio::sketch_regions` in nurby-core samples
 SolidCraft's exact `Region2` boundaries; overlaps split into separate regions) and draws them on the sketch plane
 in the view (`ViewportView.regionsNode`); tapping in the view or the list picks them (blue) and sends
 `profiles:[i], exact_regions:true` (edits: `timeline.edit profiles {type:"indices"}`); none picked = whole sketch.
 Thin walls ignore regions. Steps reorder by long-press-dragging a row onto another (`timeline.reorder`) or
 Move up/down in the row menu; SolidCraft refuses moves that would break a step and the drawer shows why.
-Not yet: arcs in the touch sketcher, sketch curves shown in 3D (outside the extrude panel),
+Not yet: arcs in the touch sketcher,
 voice input, a Metal/wgpu viewport, the 60 fps / 50-feature gate on an iPad.
