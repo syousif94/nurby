@@ -191,6 +191,7 @@ private struct DesignCard: View {
         VStack(alignment: .leading, spacing: 8) {
             ZStack {
                 RoundedRectangle(cornerRadius: 18, style: .continuous).fill(.background.opacity(scheme == .dark ? 0.25 : 0.6))
+                let _ = Thumbnails.updates.count   // redraw when a picture is written
                 if let img = Thumbnails.image(for: design.url) {
                     Image(uiImage: img).resizable().scaledToFit().padding(8)
                 } else {

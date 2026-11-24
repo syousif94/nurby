@@ -39,7 +39,7 @@ struct ViewportView: UIViewRepresentable {
     var onPick: (DesignModel.Pick?) -> Void
     @Environment(\.colorScheme) private var scheme
 
-    static let bodyCategory = 1
+    nonisolated static let bodyCategory = 1
     static let pickGreen = UIColor.systemGreen
     static let affectedBlue = UIColor.systemBlue.withAlphaComponent(0.45)
 
@@ -483,7 +483,7 @@ struct ViewportView: UIViewRepresentable {
     @discardableResult
     /// `aspect` is the usable width over the height: the narrower of it and the vertical field
     /// of view decides the distance.
-    static func frame(camera: SCNNode, meshes: [BodyMesh], margin: Float, aspect: Float = 1) -> SIMD3<Float> {
+    nonisolated static func frame(camera: SCNNode, meshes: [BodyMesh], margin: Float, aspect: Float = 1) -> SIMD3<Float> {
         var lo = SIMD3<Float>(repeating: .infinity), hi = SIMD3<Float>(repeating: -.infinity)
         for m in meshes {
             for i in stride(from: 0, to: m.positions.count - 2, by: 3) {
@@ -523,7 +523,7 @@ struct ViewportView: UIViewRepresentable {
         camera.simdLook(at: target, up: up, localFront: SIMD3(0, 0, -1))
     }
 
-    static func node(for m: BodyMesh, dark: Bool) -> SCNNode {
+    nonisolated static func node(for m: BodyMesh, dark: Bool) -> SCNNode {
         let geo = SCNGeometry(sources: [SCNGeometrySource(vertices: vectors(m.positions)), SCNGeometrySource(normals: vectors(m.normals))],
                               elements: [SCNGeometryElement(indices: m.indices, primitiveType: .triangles)])
         let mat = SCNMaterial()
@@ -696,11 +696,11 @@ struct ViewportView: UIViewRepresentable {
         return n
     }
 
-    private static func vectors(_ f: [Float]) -> [SCNVector3] {
+    nonisolated private static func vectors(_ f: [Float]) -> [SCNVector3] {
         stride(from: 0, to: f.count - 2, by: 3).map { SCNVector3(f[$0], f[$0 + 1], f[$0 + 2]) }
     }
 
-    private static func constant(_ color: UIColor) -> SCNMaterial {
+    nonisolated private static func constant(_ color: UIColor) -> SCNMaterial {
         let m = SCNMaterial()
         m.lightingModel = .constant
         m.diffuse.contents = color

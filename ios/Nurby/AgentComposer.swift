@@ -158,6 +158,8 @@ struct AgentComposer: View {
             } else {
                 Text(agent.displayName(id))
             }
+            // A menu item's second text is its subtitle.
+            if let price = agent.info(id)?.price { Text(price.label) }
         }
     }
 

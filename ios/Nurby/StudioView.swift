@@ -1,14 +1,15 @@
 import SwiftUI
+import UIKit
 
 /// The part studio: a full-bleed 3D viewport, the CAD operations (or sketch tools) floating at
 /// the bottom, and one sidebar on the right: the editor (features / parameters, or a feature's
 /// panel) above the agent (transcript + composer). Drag the gap between them to share the
 /// height; drag the gap or the sidebar's left edge sideways to put it away, and pull it back
 /// from the right edge. When the window is taller than wide (iPad or iPhone Duo held upright) the
-/// two panels sit side by side along the bottom instead, under the tools: drag their top edge to
-/// resize, or down to put them away; the tools above them drag the same way. On a narrow screen
-/// (iPhone upright) the two panels scroll sideways, each as wide as the screen allows up to a
-/// limit, so the 3D view always stays in sight. Pen markup freezes the view and draws on it.
+/// editor and agent sit in a row along the bottom instead, under the tools: the gap between them
+/// drags to resize them (40–70% of the screen each, 80–95% on a small screen; the row scrolls when they don't fit), and
+/// their top edge drags to resize, or down to put them away; the tools above them drag the same
+/// way. What is selected shows beside the tools there (top left with the side sidebar). Pen markup freezes the view and draws on it.
 struct StudioView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.horizontalSizeClass) private var hSize
@@ -25,8 +26,10 @@ struct StudioView: View {
     @State private var images: [UIImage] = []
     @State private var viewport = ViewportHandle()
     @State private var markupBase: UIImage?
-    /// Something in the sidebar was tapped while a sketch is open: save it, discard it or stay.
+    /// Leaving a sketch that has changed (✕, back, a tap on the sidebar): save the changes,
+    /// discard them or stay. `afterLeaving` runs once it is saved or discarded (e.g. go home).
     @State private var askLeaveSketch = false
+    @State private var afterLeaving: (() -> Void)?
     @FocusState private var composerFocused: Bool
     /// The editor's share of the sidebar's height (the agent gets the rest).
     @AppStorage("sidebarSplit") private var split = 0.5
@@ -47,11 +50,23 @@ struct StudioView: View {
     @State private var dockDrag: CGFloat = 0
     /// The screen's safe-area insets: a hidden panel slides past them too, fully off screen.
     @State private var insets = EdgeInsets()
-    /// Which bottom panel is in view when they scroll sideways (0 selected, 1 editor, 2 agent).
+    /// Which bottom panel the dock's row is scrolled to (0 selected, 1 editor, 2 agent). Starts on
+    /// the editor, centred when the Selected panel comes before it.
     @State private var dockPage: Int? = 1
     /// The axis a drag on the tools locked to (only up/down resizes the bottom panels).
     @State private var toolsAxis: Axis?
     @State private var keyboardUp = false
+    /// The bottom panels' widths as shares of the screen width, each within `dockLimits`. Both
+    /// fit across by default; wider, the row scrolls sideways.
+    @AppStorage("dockSelectedFraction") private var selectedWidth = 0.45
+    @AppStorage("dockEditorFraction") private var editorWidth = 0.45
+    @AppStorage("dockAgentFraction") private var agentWidth = 0.45
+    @State private var columnStart: (left: Double, right: Double)?
+    /// The gap between bottom panels being dragged (0: Selected | editor, 1: editor | agent).
+    @State private var columnDrag: Int?
+    /// The selection beside the tools (panels along the bottom) is open to its list; it opens
+    /// again for each new selection.
+    @State private var selectionExpanded = true
 
     private var compact: Bool { hSize == .compact }
     /// Too narrow for the sidebar button beside the tools: it sits above them instead.
@@ -68,15 +83,27 @@ struct StudioView: View {
     private var docked: Bool { layoutSize.height > layoutSize.width }
     /// Typing with the panels along the bottom: the keyboard takes the room, so the tools step aside.
     private var typingDocked: Bool { docked && keyboardUp }
-    /// Widest a bottom panel gets when they scroll sideways.
-    private let dockPanelMax: CGFloat = 440
-    /// Narrowest a bottom panel gets before they scroll sideways instead of sharing the width.
-    private let dockPanelMin: CGFloat = 300
-    /// The bottom panels don't both fit across: they scroll sideways, one (and a sliver of the
-    /// next) in view at a time.
-    private var dockPaged: Bool { screen.width - margin * 2 < dockPanelMin * 2 + gap }
-    /// Each panel's width when paged: centred, leaving a peek at its neighbours each side, up to a limit.
-    private var dockPanelWidth: CGFloat { max(min(screen.width - (gap + 24) * 2, dockPanelMax), 200) }
+    /// Narrowest and widest either bottom panel can be dragged to, as shares of the screen width.
+    /// On a small screen the panels' contents need most of its width, so each is nearly a page
+    /// (the next one peeking in); on a larger one two sit side by side.
+    private var dockLimits: ClosedRange<Double> { narrow ? 0.8...0.95 : 0.4...0.7 }
+    /// The space between the bottom panels (and their drag handle).
+    private let dockGap: CGFloat = 16
+    /// A bottom panel's share of the screen width (0 selected, 1 editor, 2 agent), within the limits.
+    private func dockShareOf(_ i: Int) -> Double {
+        min(max([selectedWidth, editorWidth, agentWidth][i], dockLimits.lowerBound), dockLimits.upperBound)
+    }
+    /// On a small screen the dock's row starts with a Selected panel that is always there; on a
+    /// larger one the selection sits beside the tools instead.
+    private var dockSelected: Bool { narrow }
+    /// A bottom panel's width in points.
+    private func dockWidth(_ i: Int) -> CGFloat { (screen.width * dockShareOf(i)).rounded() }
+    /// Where the dock's panels settle from the screen's sides. With the Selected panel first, the
+    /// row is inset so the editor rests in the middle with its neighbours peeking in on both sides.
+    private var dockInset: CGFloat {
+        guard dockSelected, screen.width > 0 else { return margin }
+        return max(((screen.width - dockWidth(1)) / 2).rounded(), margin)
+    }
     private var dockHeight: CGFloat { (screen.height * dockShare).rounded() }
     /// How far down the bottom panels sit: 0 shown, `dockHeight + margin * 2` fully off screen.
     private var dockOffset: CGFloat {
@@ -118,12 +145,21 @@ struct StudioView: View {
             if let sketch = design.sketch {
                 ZStack {
                     let references = sketch.references(from: design.sketches)
-                    SketchCanvas(sketch: sketch, controller: sketcher, references: references)
-                    SketchTouchLayer(controller: sketcher, sketch: sketch, references: references,
-                                     commitChain: { pts, closed in Task { await design.addPolyline(pts.map { $0.arg() }, closed: closed, construction: sketcher.construction) } },
-                                     commitRect: { a, b in Task { await design.addRectangle(a.arg(ids: false), b.arg(ids: false), construction: sketcher.construction) } },
-                                     commitCircle: { c, r in Task { await design.addCircle(center: c.arg(), radius: r, construction: sketcher.construction) } },
-                                     commitPoint: { p in Task { await design.addPoint(p.arg()) } },
+                    SketchCanvas(sketch: sketch, controller: sketcher, references: references, regions: design.sketchRegions)
+                    SketchTouchLayer(controller: sketcher, sketch: sketch, references: references, regions: design.sketchRegions,
+                                     commitChain: { pts, closed in
+                                         let cons = sketcher.construction
+                                         Task { await design.drawTied(pts) { await design.addPolyline(pts.map { $0.arg() }, closed: closed, construction: cons) } }
+                                     },
+                                     commitRect: { a, b in
+                                         let cons = sketcher.construction
+                                         Task { await design.drawTied([a, b]) { await design.addRectangle(a.arg(ids: false), b.arg(ids: false), construction: cons) } }
+                                     },
+                                     commitCircle: { c, r in
+                                         let cons = sketcher.construction
+                                         Task { await design.drawTied([c]) { await design.addCircle(center: c.arg(), radius: r, construction: cons) } }
+                                     },
+                                     commitPoint: { p in Task { await design.drawTied([p]) { await design.addPoint(p.arg()) } } },
                                      project: { at, view in
                                          if let pick = viewport.pick(at: at, in: view) { Task { await design.project(pick) } }
                                      },
@@ -140,9 +176,10 @@ struct StudioView: View {
                     Spacer()
                     VStack(alignment: .trailing, spacing: 10) {
                         if narrow && sidebarAway { sidebarButton }
-                        HStack(spacing: 10) {
+                        HStack(alignment: .bottom, spacing: 10) {
                             if let sketch = design.sketch {
-                                SketchBar(design: design, sketch: sketch, controller: sketcher)
+                                SketchBar(design: design, sketch: sketch, controller: sketcher,
+                                          cancel: { leaveSketch() }, extrude: extrudeFromSketch)
                             } else {
                                 // A resize that starts on a tool doesn't run it when the finger lifts.
                                 OperationsBar(design: design, feature: { k in if toolsAxis != .vertical { open(k, editing: nil) } }) { prompt in
@@ -152,9 +189,14 @@ struct StudioView: View {
                                     withAnimation { dockPage = 2 }
                                     composerFocused = true
                                 }
+                                if showSelectionPill {
+                                    SelectionPill(design: design, expanded: $selectionExpanded)
+                                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                                }
                             }
                             if !narrow && sidebarAway { sidebarButton }
                         }
+                        .animation(.snappy(duration: 0.3), value: showSelectionPill)
                     }
                     .padding(.horizontal, margin)
                     .padding(.bottom, 14 + dockVisible)
@@ -197,9 +239,10 @@ struct StudioView: View {
             }
         }
         .onChange(of: design.sketch.map { "\($0.id) \($0.name)" }) { _, key in
-            sketcher.picked = []; sketcher.chain = []; sketcher.drag = nil; sketcher.marker = nil
+            sketcher.picked = []; sketcher.regionTaps = []; sketcher.chain = []; sketcher.drag = nil; sketcher.marker = nil; sketcher.anchor = nil
             if key != nil { sketcher.fit(design.sketch, in: visibleArea); closePanel() }
         }
+        .onChange(of: design.selection.isEmpty) { _, empty in if empty { selectionExpanded = true } }
         .onChange(of: design.originIDs) { _, ids in if !ids.isEmpty && panel == nil { drawerTab = .features } }
         .onChange(of: design.sketch, initial: true) { _, sk in sketcher.sketch = sk }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
@@ -216,12 +259,22 @@ struct StudioView: View {
         .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { insets = $0 }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardUp = false }
-        .alert("Leave the sketch?", isPresented: $askLeaveSketch) {
-            Button("Save Sketch") { Task { await design.finishSketch() } }
-            Button("Discard Sketch", role: .destructive) { Task { await design.cancelSketch() } }
-            Button("Keep Editing", role: .cancel) {}
+        .alert("Save changes to the sketch?", isPresented: $askLeaveSketch) {
+            Button("Save Changes") {
+                let then = afterLeaving; afterLeaving = nil
+                Task {
+                    await design.finishSketch()
+                    // Still open: the save was refused (its error shows above the bar).
+                    if design.sketch == nil { then?() }
+                }
+            }
+            Button("Discard Changes", role: .destructive) {
+                let then = afterLeaving; afterLeaving = nil
+                Task { await design.cancelSketch(); if design.sketch == nil { then?() } }
+            }
+            Button("Cancel", role: .cancel) { afterLeaving = nil }
         } message: {
-            Text("Save the sketch or discard its changes before using the sidebar.")
+            Text("This sketch has changes that haven't been saved.")
         }
         // The status bar would take a strip down the side in landscape on some devices (the
         // system decides where it goes; an app can't move it), so the studio hides it and the
@@ -239,15 +292,61 @@ struct StudioView: View {
         .accessibilityLabel("Show sidebar")
     }
 
+    /// Back to the start page; with a sketch open, asks to save or discard it first.
+    private func leave() {
+        if design.sketch != nil { leaveSketch(then: goHome) } else { goHome() }
+    }
+
+    /// Close the open sketch: one that has changed asks to save or discard the changes (or
+    /// cancel and keep editing); an unchanged one just closes. `then` runs once it is closed.
+    private func leaveSketch(then: (() -> Void)? = nil) {
+        guard design.sketch != nil else { then?(); return }
+        if design.sketchEdited {
+            afterLeaving = then
+            askLeaveSketch = true
+        } else {
+            Task { await design.cancelSketch(); if design.sketch == nil { then?() } }
+        }
+    }
+
+    /// The sketcher's Extrude: save the sketch, then open a new extrude on the regions picked in it.
+    private func extrudeFromSketch() {
+        guard let sk = design.sketch else { return }
+        let profiles = sketcher.chosenRegions(design.sketchRegions)
+        design.pendingExtrude = (sk.name, profiles)
+        Task {
+            await design.finishSketch()
+            if design.sketch == nil { open(.extrude, editing: nil) } else { design.pendingExtrude = nil }
+        }
+    }
+
+    /// The drawer's own back button: only along the bottom (the side layout has `backButton`).
+    private var drawerBack: (() -> Void)? { docked ? { leave() } : nil }
+    /// While a sketch is open, a tap on the drawer (but undo / redo) asks to save or discard it.
+    private var sketchLock: (() -> Void)? { design.sketch != nil ? { leaveSketch() } : nil }
+    private func undoPending() -> Bool { design.sketch != nil && sketcher.undoPending() }
+
+    /// Back to the start page: its own glass button at the top left (side-sidebar layout only;
+    /// along the bottom it stays in the drawer's header).
+    private var backButton: some View {
+        Button(action: leave) {
+            Image(systemName: "chevron.left").font(.system(size: 18, weight: .semibold))
+                .frame(width: 52, height: 52)
+        }
+        .tint(.primary)
+        .glassEffect(.regular.interactive(), in: .circle)
+        .accessibilityLabel("Back")
+    }
+
     /// What is selected, top left of the open area, while nothing else lists it (no sketch or
     /// feature panel open).
     private var selectionOverlay: some View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
                 HStack(alignment: .top, spacing: 10) {
-                    if design.sketch == nil && panel == nil && markupBase == nil && !design.selection.isEmpty
-                        && !(docked && dockPaged && dockOffset == 0) {
-                        SelectionPanel(design: design, compact: narrow && docked)
+                    if !docked && markupBase == nil { backButton }
+                    if !docked && design.sketch == nil && panel == nil && markupBase == nil && !design.selection.isEmpty {
+                        SelectionPanel(design: design)
                             .transition(.scale(scale: 0.92, anchor: .topLeading).combined(with: .opacity))
                     }
                     Spacer(minLength: 0)
@@ -262,6 +361,12 @@ struct StudioView: View {
             if !docked { Color.clear.frame(width: max(sidebarWidth + margin * 2 - sidebarOffset, 0)).allowsHitTesting(false) }
         }
         .animation(.snappy(duration: 0.25), value: design.selection.isEmpty)
+    }
+
+    /// Along the bottom on a larger screen (a small one has its Selected panel), the selection shows beside the tools while something is picked and nothing
+    /// else lists it (a sketch or a feature panel lists its own picks); at the side, top left.
+    private var showSelectionPill: Bool {
+        docked && !dockSelected && design.sketch == nil && panel == nil && markupBase == nil && !design.selection.isEmpty
     }
 
     // MARK: Sidebar
@@ -296,7 +401,7 @@ struct StudioView: View {
         content.overlay {
             if design.sketch != nil {
                 Color.clear.contentShape(.rect)
-                    .onTapGesture { askLeaveSketch = true }
+                    .onTapGesture { leaveSketch() }
                     .accessibilityAddTraits(.isButton)
                     .accessibilityLabel("Leave the sketch")
             }
@@ -305,7 +410,8 @@ struct StudioView: View {
 
     /// One glass panel that stays put; only what is inside it (the drawer, or a feature's
     /// panel) slides when a feature is opened or closed.
-    private var editor: some View { sketchGuard(editorPanel) }
+    /// The drawer guards itself (its undo and redo stay usable while sketching).
+    private var editor: some View { editorPanel }
 
     private var editorPanel: some View {
         ZStack(alignment: .top) {
@@ -315,7 +421,8 @@ struct StudioView: View {
                     .transition(.move(edge: .trailing).combined(with: .opacity))
             } else {
                 DrawerView(design: design, tab: $drawerTab, hide: hide,
-                       hideSymbol: docked ? "rectangle.bottomhalf.inset.filled" : "sidebar.right", goHome: goHome,
+                       hideSymbol: docked ? "rectangle.bottomhalf.inset.filled" : "sidebar.right",
+                       goHome: drawerBack, locked: sketchLock, undoPending: undoPending,
                            editFeature: { f in if let kind = DrawerView.editable(f) { open(kind, editing: f) } })
                     .transition(.move(edge: .leading).combined(with: .opacity))
             }
@@ -332,38 +439,42 @@ struct StudioView: View {
 
     // MARK: Bottom panels
 
-    /// Editor and agent side by side along the bottom, under the tools.
+    /// The editor and the agent in a row along the bottom, under the tools. The gap between them
+    /// drags to resize them (each 40–70% of the screen, 80–95% on a small one); when they don't fit across, the row scrolls.
     private var dock: some View {
         VStack(spacing: 0) {
             Spacer(minLength: 0)
-            Group {
-                if dockPaged {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: gap) {
-                            // A horizontal scroll view doesn't bound its pages' height: a page
-                            // taller than the dock (e.g. a long chat) would stretch them all and
-                            // spill over the tools, so each is pinned to the dock's height.
-                            selectedCard.frame(width: dockPanelWidth, height: dockHeight).id(0)
-                            editor.frame(width: dockPanelWidth, height: dockHeight).id(1)
-                            dockAgent.frame(width: dockPanelWidth, height: dockHeight).id(2)
-                        }
-                        .scrollTargetLayout()
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: dockGap) {
+                    // A horizontal scroll view doesn't bound its pages' height: a page taller
+                    // than the dock (e.g. a long chat) would stretch them all and spill over
+                    // the tools, so each is pinned to the dock's height. The gaps' drag handles
+                    // hang off the next panel rather than sitting in the row, so only panels
+                    // are scroll targets and the row never settles on a gap's edge.
+                    if dockSelected {
+                        selectedCard.frame(width: dockWidth(0), height: dockHeight).id(0)
                     }
-                    .scrollTargetBehavior(.viewAligned)
-                    .scrollPosition(id: $dockPage)
-                    .defaultScrollAnchor(.center)
-                    .contentMargins(.horizontal, (screen.width - dockPanelWidth) / 2, for: .scrollContent)
-                    .scrollClipDisabled()   // keep the glass shadows
-                    .padding(.horizontal, -margin)   // run to the screen edges
-                } else {
-                    HStack(spacing: gap) {
-                        // Pinned to the dock's height so neither grows up over the tools.
-                        editor.frame(maxWidth: .infinity).frame(height: dockHeight)
-                        dockAgent.frame(maxWidth: .infinity).frame(height: dockHeight)
-                    }
+                    editor.frame(width: dockWidth(1), height: dockHeight).id(1)
+                        .overlay(alignment: .leading) { if dockSelected { columnGap(0).offset(x: -dockGap) } }
+                    dockAgent.frame(width: dockWidth(2), height: dockHeight).id(2)
+                        .overlay(alignment: .leading) { columnGap(1).offset(x: -dockGap) }
                 }
+                .scrollTargetLayout()
             }
+            .scrollTargetBehavior(.viewAligned)   // settle on a panel's edge, not part-way
+            .scrollPosition(id: $dockPage, anchor: .center)
+            .scrollDisabled(columnDrag != nil)
+            .contentMargins(.horizontal, dockInset, for: .scrollContent)
+            .scrollClipDisabled()   // keep the glass shadows
+            .padding(.horizontal, -margin)   // run to the screen edges
             .animation(.spring(duration: 0.35), value: editing)
+            .onAppear {
+                // Open on the editor, centred. The position must change after the first layout
+                // to scroll there, so clear it and set it again on the next turn.
+                guard dockSelected else { return }
+                dockPage = nil
+                DispatchQueue.main.async { dockPage = 1 }
+            }
             .frame(height: dockHeight)
             .overlay(alignment: .top) { dockHandle.offset(y: -13) }
             .padding(margin)
@@ -374,14 +485,49 @@ struct StudioView: View {
         }
     }
 
-    /// On a narrow screen, the first page: what is selected in the view, with ✕ / Clear.
+    /// The gap between two bottom panels: drag sideways to move width from one to the other
+    /// (a pill shows while held), each kept between its limits.
+    private func columnGap(_ index: Int) -> some View {
+        Color.clear
+            .frame(width: dockGap)
+            .frame(maxHeight: .infinity)
+            .overlay {
+                Capsule().fill(.primary.opacity(columnDrag == index ? 0.35 : 0))
+                    .frame(width: 4, height: 44)
+                    .animation(.easeOut(duration: 0.15), value: columnDrag)
+            }
+            .contentShape(.rect.inset(by: -8))
+            .highPriorityGesture(DragGesture(minimumDistance: 4, coordinateSpace: .global)
+                .onChanged { v in
+                    guard screen.width > 0 else { return }
+                    if columnDrag == nil {
+                        columnDrag = index
+                        columnStart = (dockShareOf(index), dockShareOf(index + 1))
+                        Haptics.grab()
+                    }
+                    guard let start = columnStart else { return }
+                    let lim = dockLimits
+                    // How far the gap may move (in shares of the screen): neither panel past the limits.
+                    let lo = max(lim.lowerBound - start.left, start.right - lim.upperBound)
+                    let hi = max(min(lim.upperBound - start.left, start.right - lim.lowerBound), lo)
+                    let was = (index == 0 ? selectedWidth : editorWidth) - start.left
+                    let d = Haptics.clamp(Double(v.translation.width / screen.width), lo, hi, was: was)
+                    if index == 0 { selectedWidth = start.left + d; editorWidth = start.right - d }
+                    else { editorWidth = start.left + d; agentWidth = start.right - d }
+                }
+                .onEnded { _ in columnDrag = nil; columnStart = nil })
+            .accessibilityLabel("Resize panels")
+    }
+
+    /// On a small screen, the first bottom panel, always there: what is selected in the view,
+    /// with ✕ / Clear, or how to select.
     private var selectedCard: some View {
         let faces = design.selection.filter { $0.kind == .face }.count
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("Selected").font(.headline)
                 if !design.selection.isEmpty {
-                    Text(SelectionPanel.summary(faces: faces, edges: design.selection.count - faces))
+                    Text(SelectionPill.summary(faces: faces, edges: design.selection.count - faces))
                         .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 8)
@@ -447,6 +593,7 @@ struct StudioView: View {
 
     private func dockResize(_ v: DragGesture.Value) {
         guard showSidebar, screen.height > 0 else { dockDrag = v.translation.height; return }
+        if dockStart == nil { Haptics.grab() }
         let start = dockStart ?? dockShare
         dockStart = start
         let want = start - v.translation.height / screen.height
@@ -455,7 +602,7 @@ struct StudioView: View {
             dockShare = lo
             dockDrag = (lo - want) * screen.height
         } else {
-            dockShare = min(want, hi)
+            dockShare = Haptics.clamp(want, lo, hi, was: dockShare)
             dockDrag = 0
         }
     }
@@ -477,11 +624,14 @@ struct StudioView: View {
     private func gapDrag(total: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 4, coordinateSpace: .global)
             .onChanged { v in
-                if gapAxis == nil { gapAxis = abs(v.translation.width) > abs(v.translation.height) ? .horizontal : .vertical }
+                if gapAxis == nil {
+                    gapAxis = abs(v.translation.width) > abs(v.translation.height) ? .horizontal : .vertical
+                    Haptics.grab()
+                }
                 if gapAxis == .vertical {
                     let start = splitStart ?? split
                     splitStart = start
-                    split = min(max(start + v.translation.height / total, 0.12), 0.88)
+                    split = Haptics.clamp(start + v.translation.height / total, 0.12, 0.88, was: split)
                 } else {
                     slide = v.translation.width
                 }
@@ -561,5 +711,25 @@ struct StudioView: View {
 
     private func shot() -> UIImage? {
         viewport.snapshot(background: UIColor(Theme.ground(scheme)))
+    }
+}
+
+/// Haptics for resizing panels: a tap when a drag takes hold of an edge, and a firmer one when
+/// a panel reaches its smallest or largest size.
+@MainActor
+enum Haptics {
+    private static let grabber = UIImpactFeedbackGenerator(style: .medium)
+    private static let stop = UIImpactFeedbackGenerator(style: .rigid)
+
+    static func grab() { grabber.impactOccurred() }
+
+    /// Holding the selection pill cleared what was selected.
+    static func clear() { stop.impactOccurred() }
+
+    /// `value` held between `lo` and `hi`; ticks once as it reaches either end.
+    static func clamp(_ value: Double, _ lo: Double, _ hi: Double, was: Double) -> Double {
+        let out = min(max(value, lo), hi)
+        if out != value && was != out { stop.impactOccurred(intensity: 0.7) }
+        return out
     }
 }

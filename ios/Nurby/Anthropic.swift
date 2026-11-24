@@ -25,6 +25,8 @@ struct ModelInfo: Identifiable, Hashable {
     var acceptsImages: Bool
     /// Claude API only: whether the model takes `output_config.effort`.
     var supportsEffort = false
+    /// Dollars per million tokens, when known.
+    var price: Price? = nil
 
     var shortName: String { name.split(separator: ":").last.map { $0.trimmingCharacters(in: .whitespaces) } ?? name }
 }
@@ -63,7 +65,7 @@ enum Anthropic {
                 func supported(_ name: String) -> Bool { (caps?[name] as? [String: Any])?["supported"] as? Bool ?? false }
                 out.append(ModelInfo(id: id, name: m["display_name"] as? String ?? id,
                                      acceptsImages: caps == nil ? true : supported("image_input"),
-                                     supportsEffort: supported("effort")))
+                                     supportsEffort: supported("effort"), price: Price.claude(id)))
             }
             after = (obj["has_more"] as? Bool ?? false) ? obj["last_id"] as? String : nil
         } while after != nil
@@ -123,8 +125,20 @@ enum Anthropic {
                     "function": ["name": b["name"] as? String ?? "", "arguments": args]]
         }
         var message: [String: Any] = ["role": "assistant", "content": text.isEmpty ? NSNull() : text, "_anthropic": content]
+        message["_usage"] = usage(obj, model: model)
         if !calls.isEmpty { message["tool_calls"] = calls }
         return message
+    }
+
+    /// The call's tokens, priced by the model that answered (a refusal fallback can switch models).
+    private static func usage(_ obj: [String: Any], model: ModelInfo) -> Usage {
+        let u = obj["usage"] as? [String: Any] ?? [:]
+        var usage = Usage(input: u["input_tokens"] as? Int ?? 0, output: u["output_tokens"] as? Int ?? 0,
+                          cacheRead: u["cache_read_input_tokens"] as? Int ?? 0,
+                          cacheWrite: u["cache_creation_input_tokens"] as? Int ?? 0)
+        let served = obj["model"] as? String ?? model.id
+        usage.cost = (Price.claude(served) ?? model.price)?.cost(usage)
+        return usage
     }
 
     // MARK: Format conversion

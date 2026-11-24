@@ -56,6 +56,9 @@ struct SettingsView: View {
                                     Text(m.id).font(.caption).foregroundStyle(.secondary)
                                 }
                                 Spacer()
+                                if let price = m.price {
+                                    Text(price.label).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                }
                                 if agent.model == m.id { Image(systemName: "checkmark").foregroundStyle(Theme.accent) }
                             }
                         }
@@ -64,7 +67,9 @@ struct SettingsView: View {
                     Text(agent.model.isEmpty ? "Model" : "Model · \(agent.model)")
                 } footer: {
                     if agent.provider == .openRouter {
-                        Text("Only models that can call tools are listed; the agent needs tools to build geometry.")
+                        Text("Only models that can call tools are listed; the agent needs tools to build geometry. Prices are dollars per million input / output tokens, from OpenRouter.")
+                    } else {
+                        Text("Prices are dollars per million input / output tokens, at Anthropic's list rates.")
                     }
                 }
             }

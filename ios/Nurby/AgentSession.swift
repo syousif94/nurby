@@ -13,6 +13,8 @@ final class AgentSession {
         var text: String
         var context: String? = nil
         var images: [UIImage] = []
+        /// The model call that produced this reply (or, with no reply text, this step's first tool call).
+        var usage: Usage? = nil
     }
 
     /// A saved conversation (Application Support/Chats/<id>.json): what the recent-chats list shows.
@@ -22,12 +24,16 @@ final class AgentSession {
         let design: String
         let updated: Date
         var file: URL? = nil
+        /// What the chat has cost so far, when known.
+        var cost: Double? = nil
     }
 
     private(set) var entries: [Entry] = []
     private(set) var busy = false
     /// Saved conversations, newest first.
     private(set) var recentChats: [Chat] = []
+    /// Tokens and cost of every model call in this chat so far.
+    private(set) var total = Usage()
     private var chatID = UUID()
     private var chatDesign = ""
     private var history: [[String: Any]] = []
@@ -144,6 +150,7 @@ final class AgentSession {
         stop()
         entries = []
         history = []
+        total = Usage()
         chatID = UUID()
     }
 
@@ -173,8 +180,9 @@ final class AgentSession {
             case "error": kind = .error
             default: return nil
             }
-            return Entry(kind: kind, text: text, context: e["c"] as? String)
+            return Entry(kind: kind, text: text, context: e["c"] as? String, usage: Usage(json: e["u"]))
         }
+        total = Usage(json: obj["usage"]) ?? Usage()
         history = obj["history"] as? [[String: Any]] ?? []
         // Saving dropped the pictures, which changes the conversation Claude's thinking blocks were made in.
         if history.contains(where: { ($0["content"] as? String)?.hasSuffix("[picture not kept]") == true }) {
@@ -202,6 +210,7 @@ final class AgentSession {
             }
             var out: [String: Any] = ["k": k, "t": e.text]
             if let c = e.context { out["c"] = c }
+            if let u = e.usage { out["u"] = u.json }
             return out
         }
         // Pictures are large: keep the words, note that a picture was there.
@@ -212,7 +221,7 @@ final class AgentSession {
             return copy
         }
         let obj: [String: Any] = ["id": chatID.uuidString, "title": String(first.text.prefix(80)), "design": chatDesign,
-                                  "updated": Date().timeIntervalSince1970, "entries": encoded, "history": slim]
+                                  "updated": Date().timeIntervalSince1970, "entries": encoded, "history": slim, "usage": total.json]
         if let data = try? JSONSerialization.data(withJSONObject: obj) {
             try? data.write(to: Self.chatsDir.appending(path: "\(chatID.uuidString).json"), options: .atomic)
         }
@@ -227,7 +236,8 @@ final class AgentSession {
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let id = (obj["id"] as? String).flatMap(UUID.init) else { continue }
             chats.append((Chat(id: id, title: obj["title"] as? String ?? "Chat", design: obj["design"] as? String ?? "",
-                               updated: Date(timeIntervalSince1970: obj["updated"] as? Double ?? 0), file: url), url))
+                               updated: Date(timeIntervalSince1970: obj["updated"] as? Double ?? 0), file: url,
+                               cost: Usage(json: obj["usage"])?.cost), url))
         }
         chats.sort { $0.0.updated > $1.0.updated }
         for (_, url) in chats.dropFirst(Self.keepChats) { try? FileManager.default.removeItem(at: url) }
@@ -312,21 +322,26 @@ final class AgentSession {
                     let m = info(model) ?? ModelInfo(id: model, name: model, acceptsImages: true)
                     message = try await Anthropic.complete(key: key, model: m, system: system, history: history, tools: tools)
                 case .openRouter:
-                    message = try await OpenRouter.complete(key: key, model: model, messages: [["role": "system", "content": system]] + history, tools: tools)
+                    message = try await OpenRouter.complete(key: key, model: model, price: info(model)?.price, messages: [["role": "system", "content": system]] + history, tools: tools)
                 }
             } catch {
                 if !Task.isCancelled { entries.append(.init(kind: .error, text: error.localizedDescription)) }
                 return
             }
             if Task.isCancelled { return }
+            let usage = message["_usage"] as? Usage
+            if let usage { add(usage) }
             var kept: [String: Any] = ["role": "assistant", "content": message["content"] ?? NSNull()]
             if let raw = message["_anthropic"] { kept["_anthropic"] = raw }
             let calls = message["tool_calls"] as? [[String: Any]] ?? []
             if !calls.isEmpty { kept["tool_calls"] = calls }
             history.append(kept)
             if let text = message["content"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                entries.append(.init(kind: .agent, text: text))
+                entries.append(.init(kind: .agent, text: text, usage: usage))
             }
+            // No reply text: the step's cost goes on its first tool call.
+            let replied = (message["content"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            var stepUsage = replied ? nil : usage
             if calls.isEmpty { return }
 
             var changed = false
@@ -337,11 +352,13 @@ final class AgentSession {
                 let args = fn["arguments"] as? String ?? "{}"
                 let label = Self.label(name, args)
                 let i = entries.count
-                entries.append(.init(kind: .tool(ok: true), text: label + "…"))
+                let callUsage = stepUsage
+                stepUsage = nil
+                entries.append(.init(kind: .tool(ok: true), text: label + "…", usage: callUsage))
                 let result = await Task.detached { () -> ToolResult in
                     do { return try studio.callTool(name: name, argsJson: args) } catch { return ToolResult(text: "\(error)", isError: true) }
                 }.value
-                entries[i] = .init(kind: .tool(ok: !result.isError), text: result.isError ? "\(label): \(result.text.prefix(200))" : label)
+                entries[i] = .init(kind: .tool(ok: !result.isError), text: result.isError ? "\(label): \(result.text.prefix(200))" : label, usage: callUsage)
                 var text = result.text
                 if text.count > maxToolText {
                     text = String(text.prefix(maxToolText)) + "\n…[cut: \(text.count - maxToolText) more characters; ask for less, e.g. with filter/limit/compact]"
@@ -354,6 +371,14 @@ final class AgentSession {
             if changed { turnChanged = true; await design.refresh() }
         }
         entries.append(.init(kind: .error, text: "Stopped after \(maxSteps) steps. Say “continue” to keep going."))
+    }
+
+    private func add(_ u: Usage) {
+        total.input += u.input
+        total.output += u.output
+        total.cacheRead += u.cacheRead
+        total.cacheWrite += u.cacheWrite
+        if let c = u.cost { total.cost = (total.cost ?? 0) + c }
     }
 
     /// JPEG, at most 1568 px on the long side (what vision models use at full detail).

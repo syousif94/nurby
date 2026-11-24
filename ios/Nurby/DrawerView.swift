@@ -9,7 +9,12 @@ struct DrawerView: View {
     @Binding var tab: DrawerTab
     var hide: () -> Void
     var hideSymbol = "sidebar.right"
-    var goHome: () -> Void
+    /// Back to the start page from the header (nil: the studio shows its own back button).
+    var goHome: (() -> Void)?
+    /// A sketch is open: a tap anywhere but undo / redo asks to save or discard it first.
+    var locked: (() -> Void)? = nil
+    /// Undo something only drawn so far (a sketch's unfinished line chain); true when it did.
+    var undoPending: () -> Bool = { false }
     var editFeature: (DesignModel.Feature) -> Void = { _ in }
     @Environment(\.colorScheme) private var scheme
     @State private var renaming = false
@@ -29,13 +34,20 @@ struct DrawerView: View {
     @State private var barTask: Task<Void, Never>?
     /// The row a dragged step would land on (it takes that row's place).
     @State private var dropTarget: String?
+    /// Where undo / redo sit, kept clear of the sketch lock.
+    @State private var undoFrame: CGRect = .zero
+    /// Where the back button sits: it stays usable in a sketch too (going back asks about the sketch).
+    @State private var backFrame: CGRect = .zero
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
           VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                Button(action: goHome) { HeaderIcon(symbol: "house") }
-                    .accessibilityLabel("Home")
+                if let goHome {
+                    Button(action: goHome) { HeaderIcon(symbol: "chevron.left") }
+                        .accessibilityLabel("Back")
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("drawer")) } action: { backFrame = $0 }
+                }
                 Menu {
                     Button("Rename…", systemImage: "pencil") { newName = design.name; renaming = true }.disabled(design.path == nil)
                     Button("Duplicate", systemImage: "plus.square.on.square") { Task { await design.duplicate() } }.disabled(design.path == nil)
@@ -55,7 +67,8 @@ struct DrawerView: View {
                 } label: {
                     VStack(alignment: .leading, spacing: 1) {
                         HStack(spacing: 4) {
-                            Text(design.name).font(.headline).lineLimit(1)
+                            Text(design.name).font(.headline).lineLimit(2).minimumScaleFactor(0.85)
+                                .fixedSize(horizontal: false, vertical: true)
                             Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
                         }
                         HStack(spacing: 6) {
@@ -65,6 +78,7 @@ struct DrawerView: View {
                                     .padding(.horizontal, 6).frame(height: 18)
                                     .background(Theme.accent.opacity(0.14), in: .rect(cornerRadius: 7, style: .continuous))
                                     .foregroundStyle(Theme.accent)
+                                    .fixedSize()
                             }
                             if let v = design.viewingVersion {
                                 Text("Viewing V\(v.number)")
@@ -78,16 +92,19 @@ struct DrawerView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(.rect)
                 }
+                .layoutPriority(1)
                 .accessibilityLabel("Design menu")
                 HStack(spacing: 0) {
-                    Button { Task { await design.undo() } } label: { Image(systemName: "arrow.uturn.backward").frame(width: 36, height: 34) }
+                    Button { if !undoPending() { Task { await design.undo() } } } label: { Image(systemName: "arrow.uturn.backward").frame(width: 32, height: 34) }
                         .accessibilityLabel("Undo")
                     Divider().frame(height: 16)
-                    Button { Task { await design.redo() } } label: { Image(systemName: "arrow.uturn.forward").frame(width: 36, height: 34) }
+                    Button { Task { await design.redo() } } label: { Image(systemName: "arrow.uturn.forward").frame(width: 32, height: 34) }
                         .accessibilityLabel("Redo")
                 }
                 .font(.system(size: 15, weight: .medium))
                 .background(.primary.opacity(0.07), in: .capsule)
+                .fixedSize()
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("drawer")) } action: { undoFrame = $0 }
                 Button(action: hide) { HeaderIcon(symbol: hideSymbol) }
                     .accessibilityLabel("Hide panels")
             }
@@ -133,6 +150,24 @@ struct DrawerView: View {
                     Text(err).font(.caption).foregroundStyle(Theme.conflict).lineLimit(4)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(12)
+                }
+            }
+        }
+        .coordinateSpace(.named("drawer"))
+        .overlay {
+            if let locked {
+                // Everything but undo / redo (they step back through the sketch's own edits) and
+                // back (which asks about the sketch itself).
+                GeometryReader { geo in
+                    Color.clear
+                        .contentShape(Path { p in
+                            p.addRect(CGRect(origin: .zero, size: geo.size))
+                            p.addRect(undoFrame)
+                            if goHome != nil { p.addRect(backFrame) }
+                        }, eoFill: true)
+                        .onTapGesture(perform: locked)
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityLabel("Leave the sketch")
                 }
             }
         }

@@ -61,6 +61,15 @@ final class DesignModel {
     private(set) var selection: [Pick] = []
     /// The sketch being edited, if any (SolidCraft's active sketch, from `sketch.inspect`).
     private(set) var sketch: Sketch?
+    /// The open sketch as it was when it was opened: anything else means it has been edited,
+    /// and leaving it asks to save or discard the changes.
+    private(set) var sketchBaseline: Sketch?
+    var sketchEdited: Bool { sketch != nil && sketch != sketchBaseline }
+    /// The closed regions of the open sketch (sketch mm), to pick for an extrude from the sketcher.
+    private(set) var sketchRegions: [RegionPick.Region] = []
+    /// Regions picked in the sketcher for an extrude that opens as the sketch is saved: the next
+    /// new extrude panel starts on this sketch with these regions.
+    var pendingExtrude: (sketch: String, profiles: Set<Int>)?
     /// Every other sketch in the built part of the timeline, drawn in 3D on its plane (and the
     /// open sketch's Project tool can bring their curves in).
     private(set) var sketches: [Sketch] = []
@@ -137,12 +146,16 @@ final class DesignModel {
             parameters = Self.parameters(in: obj)
             path = obj["path"] as? String
             dirty = obj["dirty"] as? Bool ?? false
+            let openBefore = sketch?.id
             if obj["active_sketch"] is NSNull || obj["active_sketch"] == nil {
                 sketch = nil
             } else if let text = try? await Task.detached(operation: { [studio] in try studio.execute(command: "sketch.inspect", paramsJson: "{}") }).value,
                       let so = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] {
                 sketch = Sketch(so)
             }
+            // A sketch just opened (new or edited): what it looks like now is "unchanged".
+            if sketch?.id != openBefore { sketchBaseline = sketch }
+            if let sk = sketch { sketchRegions = await regions(of: sk) } else if !sketchRegions.isEmpty { sketchRegions = [] }
         }
         // Other sketches (not the open one, nor any past the timeline marker).
         var others: [Sketch] = []
@@ -358,6 +371,36 @@ final class DesignModel {
         var p: [String: Any] = ["p0": a, "p1": b]
         if construction { p["construction"] = true }
         await run("sketch.rectangle.two_point", p)
+    }
+
+    /// Draw something, then constrain its new points as they were snapped: level / upright with
+    /// the point they lined up with, on the line whose extension they sat on. Best effort: a tie
+    /// SolidCraft refuses (already implied, over-constrained) is left out.
+    func drawTied(_ snaps: [SketchController.Snap], _ draw: () async -> Void) async {
+        let before = Set(sketch?.pointIDs ?? [])
+        await draw()
+        // Ties to the element's own points are already in it (or inferred, like H/V lines).
+        let own = Set(snaps.compactMap(\.ref))
+        guard error == nil, let sk = sketch, snaps.contains(where: { !$0.ties.isEmpty }) else { return }
+        var tied = false
+        for snap in snaps where !snap.ties.isEmpty {
+            guard let i = sk.points.indices.first(where: {
+                $0 < sk.pointIDs.count && !before.contains(sk.pointIDs[$0]) && simd_distance(sk.points[$0], snap.at) < 1e-4
+            }) else { continue }
+            let id = sk.pointIDs[i]
+            for tie in snap.ties {
+                switch tie {
+                case .level(let other, let vertical):
+                    guard !own.contains(other) else { continue }
+                    let operand: Any = other.hasPrefix("mid:") ? ["midpoint": String(other.dropFirst(4))] : other
+                    if await execute("sketch.constraint.horizontal_vertical",
+                                     ["points": [id, operand], "mode": vertical ? "vertical" : "horizontal"]) == nil { tied = true }
+                case .onLine(let line):
+                    if await execute("sketch.constraint.coincident", ["a": id, "b": line]) == nil { tied = true }
+                }
+            }
+        }
+        if tied { await refresh() }
     }
 
     /// A lone point (`sketch.point`), e.g. to dimension from or to build on later.
@@ -738,22 +781,27 @@ final class DesignModel {
     /// `chosen` are the indices picked so far (empty: the extrude's default profiles).
     func loadRegions(sketch ref: Any, chosen: Set<Int> = []) async -> RegionPick? {
         guard let o = await query("sketch.inspect", ["sketch": ref]), let sk = Sketch(o) else { regionPick = nil; return nil }
+        let regions = await regions(of: sk)
+        let pick = RegionPick(sketch: sk, regions: regions, chosen: chosen.filter { i in regions.contains { $0.index == i } })
+        regionPick = pick
+        return pick
+    }
+
+    /// The closed regions of a sketch (the open one too), from SolidCraft's exact boundaries.
+    func regions(of sk: Sketch) async -> [RegionPick.Region] {
         let studio = studio, id = UInt64(sk.id)
         let text = await Task.detached { try? studio.sketchRegions(sketch: id) }.value
         let list = text.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [[String: Any]] } ?? []
         func pts(_ a: Any?) -> [SIMD2<Double>] {
             (a as? [[Double]] ?? []).compactMap { $0.count >= 2 ? SIMD2($0[0], $0[1]) : nil }
         }
-        let regions = list.compactMap { r -> RegionPick.Region? in
+        return list.compactMap { r -> RegionPick.Region? in
             guard let i = r["index"] as? Int else { return nil }
             let outer = pts(r["outer"])
             guard outer.count >= 3 else { return nil }
             return .init(index: i, outer: outer, holes: (r["holes"] as? [Any] ?? []).map(pts).filter { $0.count >= 3 },
                          curves: i < sk.profileCurves.count ? sk.profileCurves[i] : [])
         }
-        let pick = RegionPick(sketch: sk, regions: regions, chosen: chosen.filter { i in regions.contains { $0.index == i } })
-        regionPick = pick
-        return pick
     }
 
     func toggleRegion(_ index: Int) {
@@ -1196,7 +1244,8 @@ struct RegionPick: Equatable {
     var tappable = true
 
     /// The smallest region containing a sketch point (the innermost, where regions nest).
-    func region(at p: SIMD2<Double>) -> Region? {
+    func region(at p: SIMD2<Double>) -> Region? { Self.region(at: p, in: regions) }
+    static func region(at p: SIMD2<Double>, in regions: [Region]) -> Region? {
         regions.filter { $0.contains(p) }.min { $0.area < $1.area }
     }
 

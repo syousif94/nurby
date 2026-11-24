@@ -67,6 +67,7 @@ struct AgentPanel<Footer: View>: View {
     /// Just the chat controls, right-aligned (no avatar or status line).
     private var header: some View {
         HStack(spacing: 10) {
+            if agent.total.promptTokens > 0 { chatCost }
             Spacer(minLength: 4)
             if agent.hasKey {
                 Menu {
@@ -83,6 +84,22 @@ struct AgentPanel<Footer: View>: View {
             Button(action: openSettings) { HeaderIcon(symbol: "gearshape") }.accessibilityLabel("Settings")
         }
         .tint(.primary)
+    }
+
+    /// The running cost of this chat; tap for the token breakdown.
+    private var chatCost: some View {
+        let t = agent.total
+        return Menu {
+            Text("This chat: \(t.cost.map(Usage.dollars) ?? "cost unknown")")
+            Text("\(Usage.tokens(t.input)) input · \(Usage.tokens(t.output)) output")
+            Text("\(Usage.tokens(t.cacheRead)) cache read · \(Usage.tokens(t.cacheWrite)) cache write")
+        } label: {
+            Label(t.cost.map(Usage.dollars) ?? "\(Usage.tokens(t.promptTokens + t.output)) tokens", systemImage: "dollarsign.circle")
+                .font(.caption.weight(.medium).monospacedDigit()).foregroundStyle(.secondary)
+                .padding(.horizontal, 10).frame(height: 28)
+                .background(.quaternary.opacity(0.6), in: .capsule)
+        }
+        .accessibilityLabel("Chat cost")
     }
 
     /// No key yet: what the agent is and how to connect it.
@@ -172,7 +189,8 @@ struct AgentPanel<Footer: View>: View {
 
     private func subtitle(_ c: AgentSession.Chat) -> String {
         let when = c.updated.formatted(.relative(presentation: .named))
-        return c.design.isEmpty ? when : "\(c.design) · \(when)"
+        let cost = c.cost.map { " · " + Usage.dollars($0) } ?? ""
+        return (c.design.isEmpty ? when : "\(c.design) · \(when)") + cost
     }
 
     static var examples: [String] { [
@@ -202,14 +220,28 @@ struct AgentPanel<Footer: View>: View {
             .frame(maxWidth: .infinity, alignment: .trailing)
             .padding(.leading, 40)
         case .agent:
-            Text(LocalizedStringKey(e.text)).font(.subheadline).textSelection(.enabled)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(LocalizedStringKey(e.text)).font(.subheadline).textSelection(.enabled)
+                if let u = e.usage { usageLine(u) }
+            }
         case .tool(let ok):
-            Label(e.text, systemImage: ok ? "gearshape" : "exclamationmark.triangle")
-                .font(.caption.monospaced())
-                .foregroundStyle(ok ? AnyShapeStyle(.secondary) : AnyShapeStyle(Theme.conflict))
-                .lineLimit(3)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Label(e.text, systemImage: ok ? "gearshape" : "exclamationmark.triangle")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(ok ? AnyShapeStyle(.secondary) : AnyShapeStyle(Theme.conflict))
+                    .lineLimit(3)
+                if let u = e.usage {
+                    Spacer(minLength: 4)
+                    usageLine(u)
+                }
+            }
         case .error:
             Label(e.text, systemImage: "exclamationmark.octagon").font(.footnote).foregroundStyle(Theme.conflict)
         }
+    }
+
+    /// What one model call cost: "$0.012 · 18.2k in · 640 out".
+    private func usageLine(_ u: Usage) -> some View {
+        Text(u.label).font(.caption2.monospacedDigit()).foregroundStyle(.tertiary).lineLimit(1)
     }
 }

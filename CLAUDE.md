@@ -23,7 +23,7 @@ MIT OR Apache-2.0).
   panel so only the content slides) above the agent
   panel with its composer (`AgentComposer`) built in. The gap between them drags to share the height
   (`sidebarSplit` in AppStorage); dragging it or the sidebar's left edge sideways slides the sidebar
-  off, and it is pulled back from the right screen edge. There is no sheet: an upright iPhone uses the bottom dock (below), and when its panels don't fit across they page sideways (`dockPaged`: a Selected card, the editor (centred, the default page) and the agent, each up to `dockPanelMax` wide and centred with its neighbours peeking; the floating selection hides while that dock shows); on narrow screens the show-sidebar button sits above the tools. Hidden panels slide past the safe area. Composer: model menu (recent/suggested, "All models…" = Settings), image "+"
+  off, and it is pulled back from the right screen edge. There is no sheet: an upright iPhone uses the bottom dock (below); on narrow screens the show-sidebar button sits above the tools. Hidden panels slide past the safe area. Composer: model menu (recent/suggested, "All models…" = Settings), image "+"
   (pen markup, snapshot of view, photos, files). Pen markup (`MarkupView`, PencilKit) freezes a
   `ViewportHandle` snapshot, draws over it, and attaches the cropped composite. Manual modelling (`SketchEditor.swift`, `FeaturePanel.swift`,
   `OperationsBar.swift`) calls the same SolidCraft engine commands (`sketch.*`, `solid.*`) through
@@ -93,13 +93,14 @@ When the window is taller than wide (iPad / Duo upright) the editor and agent si
 the bottom under the tools (`StudioView.dock`; top edge or the tools above it drag up/down to resize (a drag that starts on a tool doesn't run it; the tools hide while the keyboard is up), `dockSplit` in AppStorage, or
 down to hide); the viewport then extends past the top edge so its centre is the open area's middle.
 The studio hides the status bar (iPhone Duo puts it down the side in landscape) so the sidebar runs
-to the screen edge. A floating `SelectionPanel` (top left) lists what is selected with ✕ / Clear (on narrow docked screens it starts folded to a summary pill). Feature panels list the selection themselves and select what the feature applies to: a fillet/chamfer lists its edges as `StoredEdgeRow`s with ✕ (seeded from the selection or the stored edges; tapping an edge in the view adds or removes it) and tints the faces it makes; an extrude keeps its to/from faces selected (`DesignModel.selectFaces(at:)`, re-run after each preview rebuild) and lists other picks under "Selected".
+to the screen edge. What is selected: with the side sidebar, a floating `SelectionPanel` (top left) lists it with ✕ / Clear; on small screens (`narrow`) with the bottom dock, a Selected panel that is always there (empty: how to select) starts the dock's row (`dockSelected`); on larger ones with the bottom dock, a `SelectionPill` (SelectionViews.swift) sits right of the operations bar (the bar narrows to make room): open by default (and again for each new selection) as a card listing the picks with Clear and a fold chevron, growing up from the tools' row; folded, a pill as tall and round as the bar with kind icons + a count (tap opens, hold clears). Hidden in a sketch or feature panel. Feature panels list the selection themselves and select what the feature applies to: a fillet/chamfer lists its edges as `StoredEdgeRow`s with ✕ (seeded from the selection or the stored edges; tapping an edge in the view adds or removes it) and tints the faces it makes; an extrude keeps its to/from faces selected (`DesignModel.selectFaces(at:)`, re-run after each preview rebuild) and lists other picks under "Selected".
 The extrude panel exposes SolidCraft's extent: operation (add/cut/intersect/new), one side / flipped /
 symmetric / two sides, end at distance / through all / to face (+ offset), start at sketch / offset /
 from face, taper, thin wall; faces go into slots via "Pick". The shell panel lists its faces (`PickList`) with ✕. Extrude edits map extent fields to their `dN` inputs
 (`parameters.change`) and set the rest via `timeline.edit` (null clears).
 While a sketch or feature panel is open the agent shrinks to its composer (`AgentPanel.collapsed`; only in the stacked side sidebar, never in the bottom dock, `agentCollapsed`); feature-panel choices (operation, direction, end, start, wall side) are pop-up menu rows (`FeaturePanel.menu`); feature
-panels pin Back / ✕ / ✓ in a header (`safeAreaBar` + hard scroll edge effect, so the form blurs under it) and the step's name is a field in the title (renamed with `timeline.rename` on ✓, after the change); the sketch bar has ✕ (cancel) and ✓ (finish) at opposite ends. Tapping the sidebar during a sketch asks to save or discard it.
+panels pin Back / ✕ / ✓ in a header (`safeAreaBar` + hard scroll edge effect, so the form blurs under it) and the step's name is a field in the title (renamed with `timeline.rename` on ✓, after the change); the sketch bar has ✕ (cancel) and ✓ (finish) at opposite ends. Leaving a sketch that changed (✕, back, a tap on the sidebar) always asks Save Changes / Discard Changes / Cancel (`StudioView.leaveSketch`; "changed" = `DesignModel.sketchEdited`, the sketch vs. `sketchBaseline` taken when it opened); an unchanged one just closes. The drawer's back button stays live under the sketch lock and goes home after the answer.
+Sketcher extrude: with Select, a tap away from any point/curve inside a closed region picks it (blue fill; `DesignModel.sketchRegions` of the open sketch, held as tap points in `SketchController.regionTaps` since indices change as the sketch is edited); a pinned Extrude button then saves the sketch and opens a new extrude panel on those regions (`pendingExtrude`).
 The viewport drives its own camera (`ViewportView.Coordinator`: turntable orbit with inertia, two-finger pan, pinch zoom); `NavigationGizmo` (top right, Blender-style axes) taps to axis views, drags to orbit, holds to look square onto the selected face (or the face mid-view). In a sketch, a second finger cancels the stroke and pans.
 Sketcher constraints: Select also picks line midpoints (diamonds) and the sketch's X/Y axes; the link menu offers
 the constraints that fit the picks (coincident, on line / at middle, on circle / at centre, H/V, level, parallel,
@@ -110,15 +111,36 @@ toggle draws construction geometry (`construction:true`; circles via `sketch.con
 (`sketch.project`, purple); a 4-line face also gets a construction diagonal whose middle is the face centre.
 Other sketches (`DesignModel.sketches`, built part of the timeline) are drawn on their planes in 3D (`ViewportView.sketchNode`);
 with Project they also show flattened onto the open sketch as dashed purple (`Sketch.references`) and a tap brings
-one in (`sketch.project {sketch, curve}`). The sketch bar's tools scroll (`ViewThatFits`) between the pinned ✕ and ✓ (Done for a line chain is pinned too).
+one in (`sketch.project {sketch, curve}`). The sketch bar's tools scroll (`ViewThatFits`) between the pinned ✕ and ✓ (Done for a line chain is pinned too). Both bars scrub
+(`ToolScrub` / `toolScrubber` in OperationsBar.swift): hold 0.35 s to name the tool under the finger, slide to read the
+others (haptic tick each), lift to use it (menus and Cancel sketch only name themselves; lift off the bar to use nothing).
+Sketch hints and errors sit above the bar (measured offset), never over it, and the Project hint ignores touches.
 Snapping (`SketchController.snap`): existing points (ids) > line midpoints (`"mid:<line>"`, held there) > on a curve
 (`"on:<curve>:x,y"`, held on it) > lined up with another point's x/y (dotted orange guides) > grid; an orange marker and
-label show the snap. The Point tool places `sketch.point`. Lines go in with `infer:true` (exactly level/upright → H/V).
+label show the snap. Snaps also run along lines' extensions past their ends (and where an extension meets an alignment or another extension),
+and every point on the snapped x/y gets a guide. Each new snap ticks a haptic, and what it
+snapped to sticks: `Snap.ties` (level / upright with the first point that has an id, on an extended line) are applied
+to the new points after drawing by `DesignModel.drawTied` (best effort; refused ties are skipped). Holding a finger still (0.3 s) places one point
+at a time: it slides with a crosshair, lifting places it (line ends, a rectangle's corners / circle's centre then rim via
+`SketchController.anchor`; taps do the same two steps). The drawer's undo stays usable in a sketch (the sketch lock leaves it
+clear) and first steps back an unfinished line chain (`undoPending`). Back to the start page is a glass circle top left in the
+side layout, in the drawer header when docked. The Point tool places `sketch.point`. Lines go in with `infer:true` (exactly level/upright → H/V).
 Extrude regions: the extrude panel lists the sketch's regions (`Studio::sketch_regions` in nurby-core samples
 SolidCraft's exact `Region2` boundaries; overlaps split into separate regions) and draws them on the sketch plane
 in the view (`ViewportView.regionsNode`); tapping in the view or the list picks them (blue) and sends
 `profiles:[i], exact_regions:true` (edits: `timeline.edit profiles {type:"indices"}`); none picked = whole sketch.
 Thin walls ignore regions. Steps reorder by long-press-dragging a row onto another (`timeline.reorder`) or
 Move up/down in the row menu; SolidCraft refuses moves that would break a step and the drawer shows why.
+Sketch mirror: in Select, pick the mirror line first (a line or the X/Y axis), then what to copy; the bar's Mirror
+button runs `sketch.mirror {line, entities}` (SolidCraft adds the symmetry constraints).
+Bottom dock: the editor and agent (after the Selected panel on small screens) in one horizontal ScrollView, each 40–70% of the screen width, 80–95% on small screens where the contents need it (`dockLimits`; 16 pt `dockGap`,
+`dockSelectedFraction` / `dockEditorFraction` / `dockAgentFraction` in AppStorage, 45% each by default so both fit); the gap between them
+drags to move width from one to the other (its handle hangs off the next panel, so only panels are snap targets), and the row scrolls when they don't fit. With the Selected panel, the row is inset (`dockInset`) so panels settle centred and it opens on the editor, centred (`dockPage` = 1). Every panel resize (dock edge, tools, sidebar gap,
+dock column gap) taps a haptic when the drag takes hold and a firmer one at its size limit (`Haptics` in StudioView.swift).
+Thumbnails render on a background queue with one kept `SCNRenderer`; the start page redraws via `Thumbnails.updates`.
+Costs (`Pricing.swift`, same table as Traces'): model lists show $ in / out per million tokens (Claude list prices by id,
+since the Models API has none; OpenRouter's `pricing`). Each model call's usage (`_usage` on the reply) is priced (OpenRouter's
+reported `usage.cost` first) and shown under that step's reply, or on its first tool call when it has no text; the panel header
+shows the chat's running total (`AgentSession.total`, saved with the chat; recent chats show it too).
 Not yet: arcs in the touch sketcher,
 voice input, a Metal/wgpu viewport, the 60 fps / 50-feature gate on an iPad.

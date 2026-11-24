@@ -464,7 +464,12 @@ struct FeaturePanel: View {
             // A fillet or chamfer starts on the selected edges, held as points (the preview clears
             // the selection); a shell works on the selection, which a rebuilt preview would clear.
             baseIDs = Set(design.features.map(\.id))
-            if kind == .extrude, let last = sketchNames.last {
+            if kind == .extrude, let from = design.pendingExtrude {
+                // Opened from the sketcher's Extrude: that sketch, with the regions picked there.
+                design.pendingExtrude = nil
+                ext.sketch = from.sketch
+                ext.profiles = await design.loadRegions(sketch: from.sketch, chosen: from.profiles)?.chosen ?? []
+            } else if kind == .extrude, let last = sketchNames.last {
                 ext.sketch = last
                 await design.loadRegions(sketch: last)
             }
