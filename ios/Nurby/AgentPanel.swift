@@ -12,23 +12,27 @@ struct AgentPanel<Footer: View>: View {
     /// While a sketch or feature panel is open: just the composer (or a connect button), no
     /// header or transcript, so the editor gets the height.
     var collapsed = false
+    /// Room kept on the right for a camera that the panel runs past (`StudioView.cameraStrip`),
+    /// so the composer and the intro stay out from under it.
+    var cameraClearance: CGFloat = 0
     @ViewBuilder var footer: Footer
 
     var body: some View {
         VStack(spacing: 10) {
             if collapsed {
                 if agent.hasKey {
-                    footer
+                    footer.padding(.trailing, cameraClearance)
                 } else {
                     Button(action: openSettings) {
                         Label("Add an API key for the agent", systemImage: "key.horizontal")
                             .font(.subheadline.weight(.medium)).frame(maxWidth: .infinity, minHeight: 36)
                     }
                     .tint(Theme.agent)
+                    .padding(.trailing, cameraClearance)
                 }
             } else if !agent.hasKey {
                 // The intro scrolls under the header, from the panel's top edge down.
-                connect.padding(-12).overlay(alignment: .top) { header }
+                connect.padding(.trailing, cameraClearance).padding(-12).overlay(alignment: .top) { header }
             } else {
             header
             do {
@@ -55,7 +59,7 @@ struct AgentPanel<Footer: View>: View {
                         withAnimation { proxy.scrollTo(agent.busy ? AnyHashable("busy") : AnyHashable(agent.entries.last?.id), anchor: .bottom) }
                     }
                 }
-                footer
+                footer.padding(.trailing, cameraClearance)
             }
             }
         }

@@ -114,8 +114,12 @@ struct StudioView: View {
     private var dockVisible: CGFloat { docked ? max(dockHeight + margin - dockOffset, 0) : 0 }
     /// How far the bottom panels move to be wholly off screen (past the safe area and their shadow).
     private var dockOff: CGFloat { dockHeight + margin * 2 + insets.bottom + 16 }
-    /// The same for the sidebar, past the right edge.
-    private var sidebarOff: CGFloat { sidebarWidth + margin * 2 + insets.trailing + 16 }
+    /// The same for the sidebar, past the right edge (it runs under the right safe area).
+    private var sidebarOff: CGFloat { sidebarWidth + margin * 2 + 16 }
+    /// The camera's strip down the right side (the closed iPhone Duo held with the camera on the
+    /// right; it stays with the status bar hidden). The sidebar runs under it to the screen edge;
+    /// only its bottom, the composer, keeps clear of the camera there.
+    private var cameraStrip: CGFloat { docked ? 0 : insets.trailing }
     /// The tools' band above the bottom panels.
     private let toolsBand: CGFloat = 70
     private let sidebarWidth: CGFloat = 380
@@ -207,8 +211,11 @@ struct StudioView: View {
                     .animation(.easeOut(duration: 0.2), value: typingDocked)
                 }
                 .frame(maxWidth: .infinity)
-                if !docked { Color.clear.frame(width: max(sidebarWidth + margin * 2 - sidebarOffset, 0)) }
+                if !docked { Color.clear.frame(width: max(sidebarWidth + margin * 2 - sidebarOffset - insets.trailing, 0)) }
             }
+            // Docked (upright), the side insets are only the camera's strip up top: the tools run
+            // along the bottom under it, edge to edge.
+            .ignoresSafeArea(.container, edges: docked ? .horizontal : [])
 
             selectionOverlay
 
@@ -223,6 +230,7 @@ struct StudioView: View {
                         .padding(margin)
                         .offset(x: sidebarOffset)
                 }
+                .ignoresSafeArea(.container, edges: .trailing)   // to the screen edge, past `cameraStrip`
                 .overlay(alignment: .trailing) {
                     if sidebarOffset > 0 { slideHandle }   // pull it back from the right edge
                 }
@@ -375,20 +383,33 @@ struct StudioView: View {
     private var sidebar: some View {
         GeometryReader { geo in
             let total = max(geo.size.height - gap, 1)
-            let top = min(max(total * split, 140), max(total - 180, 140))
-            VStack(spacing: 0) {
+            // Each panel is 30–80% of the screen's height; when the two don't fit, the sidebar
+            // scrolls. While editing the agent shrinks to its composer and the editor takes the rest.
+            let range = sidePanelRange
+            let top = min(max(total * split, range.lowerBound), range.upperBound)
+            let bottom = min(max(total - top, range.lowerBound), range.upperBound)
+            Group {
                 if editing {
-                    editor.frame(maxHeight: .infinity)
-                    Color.clear.frame(height: gap)
-                    agentPanel.fixedSize(horizontal: false, vertical: true)
+                    VStack(spacing: 0) {
+                        editor.frame(maxHeight: .infinity)
+                        Color.clear.frame(height: gap)
+                        agentPanel.fixedSize(horizontal: false, vertical: true)
+                    }
                 } else {
-                    editor.frame(height: top)
-                    Color.clear
-                        .frame(height: gap)
-                        .contentShape(.rect.inset(by: -6))
-                        .gesture(gapDrag(total: total))
-                        .accessibilityLabel("Resize")
-                    agentPanel.frame(maxHeight: .infinity)
+                    ScrollView(.vertical) {
+                        VStack(spacing: 0) {
+                            editor.frame(height: top)
+                            Color.clear
+                                .frame(height: gap)
+                                .contentShape(.rect.inset(by: -6))
+                                .highPriorityGesture(gapDrag(total: total))
+                                .accessibilityLabel("Resize")
+                            agentPanel.frame(height: bottom)
+                        }
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .scrollIndicators(.hidden)
+                    .scrollClipDisabled()   // keep the glass shadows
                 }
             }
             .animation(.spring(duration: 0.35), value: editing)
@@ -434,7 +455,8 @@ struct StudioView: View {
 
     private var agentPanel: some View {
         sketchGuard(AgentPanel(agent: agent, design: design, hide: hide, openSettings: settings,
-                               draft: $draft, focus: { composerFocused = true }, collapsed: agentCollapsed) { composer })
+                               draft: $draft, focus: { composerFocused = true }, collapsed: agentCollapsed,
+                               cameraClearance: max(cameraStrip - margin, 0)) { composer })
     }
 
     // MARK: Bottom panels
@@ -466,6 +488,10 @@ struct StudioView: View {
             .scrollDisabled(columnDrag != nil)
             .contentMargins(.horizontal, dockInset, for: .scrollContent)
             .scrollClipDisabled()   // keep the glass shadows
+            // …but only above and below: panels scrolled off the sides stay clipped. Glass drawn
+            // past a scroll view's sides doesn't follow the studio's slide in and out (it stays
+            // put over the start page until the slide ends).
+            .clipShape(SidesClip())
             .padding(.horizontal, -margin)   // run to the screen edges
             .animation(.spring(duration: 0.35), value: editing)
             .onAppear {
@@ -620,6 +646,12 @@ struct StudioView: View {
         dockStart = nil
     }
 
+    /// Shortest and tallest a side-sidebar panel can be: 30–80% of the screen's height.
+    private var sidePanelRange: ClosedRange<CGFloat> {
+        let h = max(screen.height, 1)
+        return (h * 0.3).rounded()...(h * 0.8).rounded()
+    }
+
     /// Up/down shares the height between editor and agent; sideways slides the sidebar.
     private func gapDrag(total: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 4, coordinateSpace: .global)
@@ -631,7 +663,9 @@ struct StudioView: View {
                 if gapAxis == .vertical {
                     let start = splitStart ?? split
                     splitStart = start
-                    split = Haptics.clamp(start + v.translation.height / total, 0.12, 0.88, was: split)
+                    let range = sidePanelRange
+                    split = Haptics.clamp(start + v.translation.height / total,
+                                          Double(range.lowerBound / total), Double(range.upperBound / total), was: split)
                 } else {
                     slide = v.translation.width
                 }
@@ -732,4 +766,9 @@ enum Haptics {
         if out != value && was != out { stop.impactOccurred(intensity: 0.7) }
         return out
     }
+}
+
+/// Clips the sides only, leaving room above and below for shadows.
+private struct SidesClip: Shape {
+    func path(in rect: CGRect) -> Path { Path(rect.insetBy(dx: 0, dy: -60)) }
 }
