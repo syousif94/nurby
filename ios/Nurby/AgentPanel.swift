@@ -16,6 +16,8 @@ struct AgentPanel<Footer: View>: View {
     /// so the composer and the intro stay out from under it.
     var cameraClearance: CGFloat = 0
     @ViewBuilder var footer: Footer
+    /// Tool rows opened to show their arguments and result.
+    @State private var expanded: Set<UUID> = []
 
     var body: some View {
         VStack(spacing: 10) {
@@ -46,7 +48,7 @@ struct AgentPanel<Footer: View>: View {
                                 recents.padding(.top, 6)
                             }
                             ForEach(agent.entries) { e in row(e).id(e.id) }
-                            if agent.busy {
+                            if agent.busy, agent.entries.last?.live != true {
                                 HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Working…").font(.caption).foregroundStyle(.secondary) }
                                     .id("busy")
                             }
@@ -56,7 +58,11 @@ struct AgentPanel<Footer: View>: View {
                     }
                     .defaultScrollAnchor(.bottom)
                     .onChange(of: agent.entries.count) {
-                        withAnimation { proxy.scrollTo(agent.busy ? AnyHashable("busy") : AnyHashable(agent.entries.last?.id), anchor: .bottom) }
+                        withAnimation { proxy.scrollTo(agent.busy && agent.entries.last?.live != true ? AnyHashable("busy") : AnyHashable(agent.entries.last?.id), anchor: .bottom) }
+                    }
+                    // Streaming thinking grows the last row: keep it in view.
+                    .onChange(of: agent.entries.last?.live == true ? agent.entries.last?.text.count : nil) {
+                        if let id = agent.entries.last?.id { proxy.scrollTo(id, anchor: .bottom) }
                     }
                 }
                 footer.padding(.trailing, cameraClearance)
@@ -219,29 +225,145 @@ struct AgentPanel<Footer: View>: View {
                 Text(e.text).font(.subheadline)
                     .padding(.horizontal, 13).padding(.vertical, 9)
                     .background(.quaternary, in: .rect(cornerRadius: 20))
+                    .contentShape(.contextMenuPreview, .rect(cornerRadius: 20))
+                    .contextMenu { copyButton(e.text) }
                 if let c = e.context { Text(c).font(.caption2).foregroundStyle(.secondary) }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
             .padding(.leading, 40)
         case .agent:
             VStack(alignment: .leading, spacing: 3) {
-                Text(LocalizedStringKey(e.text)).font(.subheadline).textSelection(.enabled)
+                Text(LocalizedStringKey(e.text)).font(.subheadline)
                 if let u = e.usage { usageLine(u) }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(.rect)
+            .contextMenu { copyButton(e.text) }
+        case .thinking:
+            thinkingRow(e)
         case .tool(let ok):
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Label(e.text, systemImage: ok ? "gearshape" : "exclamationmark.triangle")
-                    .font(.caption.monospaced())
-                    .foregroundStyle(ok ? AnyShapeStyle(.secondary) : AnyShapeStyle(Theme.conflict))
-                    .lineLimit(3)
-                if let u = e.usage {
-                    Spacer(minLength: 4)
-                    usageLine(u)
-                }
-            }
+            toolRow(e, ok: ok)
         case .error:
             Label(e.text, systemImage: "exclamationmark.octagon").font(.footnote).foregroundStyle(Theme.conflict)
+                .contextMenu { copyButton(e.text) }
         }
+    }
+
+    /// The model's thinking, as a row like a tool call: while it streams, its last four lines show and
+    /// scroll up as more arrives; tap to read all of it.
+    private func thinkingRow(_ e: AgentSession.Entry) -> some View {
+        let open = expanded.contains(e.id)
+        return VStack(alignment: .leading, spacing: 6) {
+            Button {
+                withAnimation(.snappy(duration: 0.25)) {
+                    if open { expanded.remove(e.id) } else { expanded.insert(e.id) }
+                }
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Label(e.live ? "Thinking…" : "Thought", systemImage: "brain")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .symbolEffect(.pulse, isActive: e.live)
+                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                    Spacer(minLength: 4)
+                }
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .contextMenu { if !e.text.isEmpty { copyButton(e.text, "Copy Thinking") } }
+            if open {
+                Text(e.text)
+                    .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, 20)
+            } else if e.live, !e.text.isEmpty {
+                // The tail, bottom-aligned in a four-line window that fades out at the top.
+                Text(Self.tail(e.text))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(4, reservesSpace: false)
+                    .truncationMode(.head)
+                    .frame(maxWidth: .infinity, alignment: .bottomLeading)
+                    .mask(LinearGradient(stops: [.init(color: .black.opacity(0.35), location: 0), .init(color: .black, location: 0.45)],
+                                         startPoint: .top, endPoint: .bottom))
+                    .padding(.leading, 20)
+                    .animation(.easeOut(duration: 0.15), value: e.text.count)
+            }
+        }
+    }
+
+    /// The end of some text: about the last few lines' worth, so `.head` truncation keeps the newest words.
+    private static func tail(_ text: String) -> String {
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: true).suffix(4).joined(separator: "\n")
+        return lines.count > 600 ? "…" + lines.suffix(600) : lines
+    }
+
+    /// A tool call: one line that taps open to its arguments and result (and any picture it returned).
+    private func toolRow(_ e: AgentSession.Entry, ok: Bool) -> some View {
+        let open = expanded.contains(e.id)
+        let hasDetail = e.arguments != nil || e.result != nil || !e.images.isEmpty
+        return VStack(alignment: .leading, spacing: 6) {
+            Button {
+                withAnimation(.snappy(duration: 0.25)) {
+                    if open { expanded.remove(e.id) } else { expanded.insert(e.id) }
+                }
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Label(e.text, systemImage: ok ? "gearshape" : "exclamationmark.triangle")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(ok ? AnyShapeStyle(.secondary) : AnyShapeStyle(Theme.conflict))
+                        .lineLimit(open ? nil : 3)
+                        .multilineTextAlignment(.leading)
+                    if hasDetail {
+                        Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
+                            .rotationEffect(.degrees(open ? 90 : 0))
+                    }
+                    Spacer(minLength: 4)
+                    if let u = e.usage { usageLine(u) }
+                }
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .disabled(!hasDetail)
+            .contextMenu {
+                copyButton(e.text, "Copy Call")
+                if let a = e.arguments, a != "{}", !a.isEmpty { copyButton(a, "Copy Arguments") }
+                if let r = e.result, !r.isEmpty { copyButton(r, ok ? "Copy Result" : "Copy Error") }
+            }
+            if !e.images.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(e.images.indices, id: \.self) { i in
+                        Image(uiImage: e.images[i]).resizable().scaledToFit()
+                            .frame(maxWidth: open ? .infinity : 160, maxHeight: open ? 260 : 100, alignment: .leading)
+                            .clipShape(.rect(cornerRadius: 12, style: .continuous))
+                    }
+                }
+            }
+            if open {
+                if let a = e.arguments, a != "{}", !a.isEmpty { detailBlock("Arguments", a) }
+                if let r = e.result, !r.isEmpty { detailBlock(ok ? "Result" : "Error", r) }
+            }
+        }
+    }
+
+    private func detailBlock(_ title: String, _ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+            ScrollView([.horizontal, .vertical], showsIndicators: false) {
+                Text(text.count > 6000 ? String(text.prefix(6000)) + "\n…" : text)
+                    .font(.caption2.monospaced()).textSelection(.enabled)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(8)
+            }
+            .frame(maxHeight: 220)
+            .background(.primary.opacity(0.05), in: .rect(cornerRadius: 10, style: .continuous))
+        }
+        .padding(.leading, 20)
+    }
+
+    /// A context-menu item that puts `text` on the clipboard.
+    private func copyButton(_ text: String, _ title: String = "Copy") -> some View {
+        Button(title, systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
     }
 
     /// What one model call cost: "$0.012 · 18.2k in · 640 out".

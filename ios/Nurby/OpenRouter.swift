@@ -1,6 +1,6 @@
 import Foundation
 
-/// A minimal OpenRouter client: the model list and non-streaming chat completions with tools
+/// A minimal OpenRouter client: the model list and streamed chat completions with tools
 /// (OpenAI-compatible format).
 enum OpenRouter {
     static let base = URL(string: "https://openrouter.ai/api/v1")!
@@ -56,8 +56,10 @@ enum OpenRouter {
         return "Key works"
     }
 
-    /// One chat completion. `messages` and `tools` are OpenAI-format JSON objects.
-    @MainActor static func complete(key: String, model: String, price: Price?, messages: [[String: Any]], tools: [[String: Any]]) async throws -> [String: Any] {
+    /// One streamed chat completion. `messages` and `tools` are OpenAI-format JSON objects. `onThinking` gets
+    /// each piece of the model's reasoning, for models that share it.
+    @MainActor static func complete(key: String, model: String, price: Price?, messages: [[String: Any]], tools: [[String: Any]],
+                                    onThinking: @MainActor (String) -> Void = { _ in }) async throws -> [String: Any] {
         var req = URLRequest(url: base.appending(path: "chat/completions"))
         req.httpMethod = "POST"
         req.timeoutInterval = 300
@@ -66,21 +68,44 @@ enum OpenRouter {
         req.setValue("Nurby", forHTTPHeaderField: "X-Title")
         // Keys starting with "_" are the app's own notes (e.g. Claude API content blocks), not OpenAI fields.
         let clean = messages.map { $0.filter { !$0.key.hasPrefix("_") } }
-        // `usage.include` makes OpenRouter report what the call cost.
-        var body: [String: Any] = ["model": model, "messages": clean, "usage": ["include": true]]
+        // `usage.include` makes OpenRouter report what the call cost (in the last chunk).
+        var body: [String: Any] = ["model": model, "messages": clean, "stream": true, "usage": ["include": true]]
         if !tools.isEmpty { body["tools"] = tools }
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        try check(resp, data)
-        guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw APIError(message: "OpenRouter sent something that isn't JSON")
+
+        var text = ""
+        var calls: [Int: [String: Any]] = [:]
+        var usageObj: [String: Any]?
+        try await SSE.events(req, service: "OpenRouter") { chunk in
+            if let err = chunk["error"] as? [String: Any] { throw APIError(message: err["message"] as? String ?? "OpenRouter error") }
+            if let u = chunk["usage"] as? [String: Any] { usageObj = u }
+            guard let delta = (chunk["choices"] as? [[String: Any]])?.first?["delta"] as? [String: Any] else { return }
+            if let r = delta["reasoning"] as? String, !r.isEmpty { onThinking(r) }
+            if let c = delta["content"] as? String { text += c }
+            // Tool calls arrive in pieces, keyed by index: the id and name first, then the arguments.
+            for piece in delta["tool_calls"] as? [[String: Any]] ?? [] {
+                let i = piece["index"] as? Int ?? calls.count
+                var call = calls[i] ?? ["type": "function", "function": ["name": "", "arguments": ""]]
+                if let id = piece["id"] as? String { call["id"] = id }
+                var fn = call["function"] as? [String: Any] ?? [:]
+                if let f = piece["function"] as? [String: Any] {
+                    if let n = f["name"] as? String { fn["name"] = (fn["name"] as? String ?? "") + n }
+                    if let a = f["arguments"] as? String { fn["arguments"] = (fn["arguments"] as? String ?? "") + a }
+                }
+                call["function"] = fn
+                calls[i] = call
+            }
         }
-        if let err = obj["error"] as? [String: Any] { throw APIError(message: err["message"] as? String ?? "OpenRouter error") }
-        guard let choice = (obj["choices"] as? [[String: Any]])?.first, let message = choice["message"] as? [String: Any] else {
-            throw APIError(message: "OpenRouter returned no answer")
+        var out: [String: Any] = ["role": "assistant", "content": text.isEmpty ? NSNull() : text]
+        let list: [[String: Any]] = calls.keys.sorted().compactMap { i in
+            guard var c = calls[i] else { return nil }
+            if c["id"] == nil { c["id"] = UUID().uuidString }
+            if var fn = c["function"] as? [String: Any], (fn["arguments"] as? String ?? "").isEmpty { fn["arguments"] = "{}"; c["function"] = fn }
+            return c
         }
-        var out = message
-        out["_usage"] = usage(obj["usage"] as? [String: Any] ?? [:], price: price)
+        if !list.isEmpty { out["tool_calls"] = list }
+        if text.isEmpty && list.isEmpty && usageObj == nil { throw APIError(message: "OpenRouter returned no answer") }
+        out["_usage"] = usage(usageObj ?? [:], price: price)
         return out
     }
 

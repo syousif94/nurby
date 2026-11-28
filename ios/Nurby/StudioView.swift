@@ -3,9 +3,8 @@ import UIKit
 
 /// The part studio: a full-bleed 3D viewport, the CAD operations (or sketch tools) floating at
 /// the bottom, and one sidebar on the right: the editor (features / parameters, or a feature's
-/// panel) above the agent (transcript + composer). Drag the gap between them to share the
-/// height; drag the gap or the sidebar's left edge sideways to put it away, and pull it back
-/// from the right edge. When the window is taller than wide (iPad or iPhone Duo held upright) the
+/// panel) above the agent (transcript + composer), each a fixed 80% of the height (the sidebar
+/// scrolls; not resizable); drag the sidebar's left edge sideways to put it away, and pull it back from the right edge. When the window is taller than wide (iPad or iPhone Duo held upright) the
 /// editor and agent sit in a row along the bottom instead, under the tools: the gap between them
 /// drags to resize them (40–70% of the screen each, 80–95% on a small screen; the row scrolls when they don't fit), and
 /// their top edge drags to resize, or down to put them away; the tools above them drag the same
@@ -31,12 +30,11 @@ struct StudioView: View {
     @State private var askLeaveSketch = false
     @State private var afterLeaving: (() -> Void)?
     @FocusState private var composerFocused: Bool
-    /// The editor's share of the sidebar's height (the agent gets the rest).
-    @AppStorage("sidebarSplit") private var split = 0.5
-    @State private var splitStart: Double?
+    /// Each stacked side panel is a fixed 80% of the sidebar's height (not resizable); together
+    /// they are taller than it, so the sidebar scrolls.
+    private let sidePanelShare: CGFloat = 0.8
     /// Live sideways drag of the sidebar (points, + = towards the right edge).
     @State private var slide: CGFloat = 0
-    @State private var gapAxis: Axis?
     /// The studio's size (decides side or bottom panels).
     @State private var screen: CGSize = .zero
     /// The size that decides side or bottom panels. The keyboard shortens `screen` (an upright
@@ -56,6 +54,8 @@ struct StudioView: View {
     /// The axis a drag on the tools locked to (only up/down resizes the bottom panels).
     @State private var toolsAxis: Axis?
     @State private var keyboardUp = false
+    /// Where the keyboard last said it would be (screen coordinates).
+    @State private var keyboardFrame: CGRect = .zero
     /// The bottom panels' widths as shares of the screen width, each within `dockLimits`. Both
     /// fit across by default; wider, the row scrolls sideways.
     @AppStorage("dockSelectedFraction") private var selectedWidth = 0.45
@@ -102,7 +102,8 @@ struct StudioView: View {
     /// row is inset so the editor rests in the middle with its neighbours peeking in on both sides.
     private var dockInset: CGFloat {
         guard dockSelected, screen.width > 0 else { return margin }
-        return max(((screen.width - dockWidth(1)) / 2).rounded(), margin)
+        let full = screen.width + insets.leading + insets.trailing   // the dock ignores the side insets
+        return max(((full - dockWidth(1)) / 2).rounded(), margin)
     }
     private var dockHeight: CGFloat { (screen.height * dockShare).rounded() }
     /// How far down the bottom panels sit: 0 shown, `dockHeight + margin * 2` fully off screen.
@@ -139,7 +140,8 @@ struct StudioView: View {
                          visibleWidth: 0.9, offscreen: reserved, offscreenBottom: reservedBottom, layoutKey: docked ? 1 : 0,
                          handle: viewport, onResize: { sketcher.size = $0 },
                          regions: design.sketch == nil ? design.regionPick : nil,
-                         onRegion: { design.toggleRegion($0) }, sketches: design.sketches) { pick in
+                         onRegion: { design.toggleRegion($0) }, sketches: design.sketches,
+                         mover: design.sketch == nil ? design.mover : nil) { pick in
                 Task { await design.toggle(pick) }
             }
             .padding(.leading, -reserved)
@@ -193,6 +195,9 @@ struct StudioView: View {
                                     withAnimation { dockPage = 2 }
                                     composerFocused = true
                                 }
+                                // Never squeezed out by the selection beside it.
+                                .frame(minWidth: 140)
+                                .layoutPriority(1)
                                 if showSelectionPill {
                                     SelectionPill(design: design, expanded: $selectionExpanded)
                                         .transition(.move(edge: .trailing).combined(with: .opacity))
@@ -265,8 +270,21 @@ struct StudioView: View {
             }
         }
         .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { insets = $0 }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
+        // Up only while a keyboard really covers part of the screen (a hardware keyboard's small bar
+        // or a keyboard left over from before a rotation doesn't count), so the tools never stay hidden.
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { keyboardMoved($0) }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { keyboardMoved($0) }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardUp = false }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in keyboardUp = false }
+        .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
+            // After a rotation the keyboard announces itself again if it is still up.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { checkKeyboard() }
+        }
+        // Over the keyboard: Done puts it away (the panels sit above it).
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if keyboardUp { keyboardDone.transition(.opacity.combined(with: .move(edge: .bottom))) }
+        }
+        .animation(.easeOut(duration: 0.2), value: keyboardUp)
         .alert("Save changes to the sketch?", isPresented: $askLeaveSketch) {
             Button("Save Changes") {
                 let then = afterLeaving; afterLeaving = nil
@@ -288,6 +306,48 @@ struct StudioView: View {
         // system decides where it goes; an app can't move it), so the studio hides it and the
         // sidebar runs to the screen edge.
         .statusBarHidden(true)
+    }
+
+    /// The strip over the keyboard: a Done button on a light blur of what is behind it.
+    private var keyboardDone: some View {
+        HStack {
+            Spacer()
+            Button(action: dismissKeyboard) {
+                Label("Done", systemImage: "keyboard.chevron.compact.down")
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 16).frame(height: 40)
+            }
+            .tint(.primary)
+            .glassEffect(.regular.interactive(), in: .capsule)
+            .accessibilityLabel("Hide keyboard")
+        }
+        .padding(.horizontal, margin + cameraStrip)
+        .padding(.vertical, 6)
+        .background {
+            Rectangle().fill(.ultraThinMaterial)
+                .mask(LinearGradient(colors: [.clear, .black.opacity(0.8), .black], startPoint: .top, endPoint: .bottom))
+                .opacity(0.7)
+                .allowsHitTesting(false)
+        }
+    }
+
+    private func dismissKeyboard() {
+        composerFocused = false
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        keyboardUp = false
+    }
+
+    private func keyboardMoved(_ n: Notification) {
+        guard let end = n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+        keyboardFrame = end
+        checkKeyboard()
+    }
+
+    /// Whether the last keyboard frame covers a real part of the screen as it is now.
+    private func checkKeyboard() {
+        let bounds = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.screen.bounds ?? .zero
+        let covered = keyboardFrame.intersection(bounds)
+        keyboardUp = !covered.isNull && covered.height > 120 && covered.width > bounds.width * 0.4
     }
 
     private var sidebarButton: some View {
@@ -379,15 +439,11 @@ struct StudioView: View {
 
     // MARK: Sidebar
 
-    /// Editor above, agent below, with the gap between them as the (invisible) divider.
+    /// Editor above, agent below, each a fixed 80% of the sidebar's height; together they are
+    /// taller than it, so the sidebar scrolls.
     private var sidebar: some View {
         GeometryReader { geo in
-            let total = max(geo.size.height - gap, 1)
-            // Each panel is 30–80% of the screen's height; when the two don't fit, the sidebar
-            // scrolls. While editing the agent shrinks to its composer and the editor takes the rest.
-            let range = sidePanelRange
-            let top = min(max(total * split, range.lowerBound), range.upperBound)
-            let bottom = min(max(total - top, range.lowerBound), range.upperBound)
+            let h = max(geo.size.height, 1)
             Group {
                 if editing {
                     VStack(spacing: 0) {
@@ -398,13 +454,9 @@ struct StudioView: View {
                 } else {
                     ScrollView(.vertical) {
                         VStack(spacing: 0) {
-                            editor.frame(height: top)
-                            Color.clear
-                                .frame(height: gap)
-                                .contentShape(.rect.inset(by: -6))
-                                .highPriorityGesture(gapDrag(total: total))
-                                .accessibilityLabel("Resize")
-                            agentPanel.frame(height: bottom)
+                            editor.frame(height: (h * sidePanelShare).rounded())
+                            Color.clear.frame(height: gap)
+                            agentPanel.frame(height: (h * sidePanelShare).rounded())
                         }
                     }
                     .scrollBounceBehavior(.basedOnSize)
@@ -492,7 +544,8 @@ struct StudioView: View {
             // past a scroll view's sides doesn't follow the studio's slide in and out (it stays
             // put over the start page until the slide ends).
             .clipShape(SidesClip())
-            .padding(.horizontal, -margin)   // run to the screen edges
+            .padding(.horizontal, -margin)   // run to the screen edges…
+            .ignoresSafeArea(.container, edges: .horizontal)   // …past the camera's strip too
             .animation(.spring(duration: 0.35), value: editing)
             .onAppear {
                 // Open on the editor, centred. The position must change after the first layout
@@ -644,37 +697,6 @@ struct StudioView: View {
             dockDrag = 0
         }
         dockStart = nil
-    }
-
-    /// Shortest and tallest a side-sidebar panel can be: 30–80% of the screen's height.
-    private var sidePanelRange: ClosedRange<CGFloat> {
-        let h = max(screen.height, 1)
-        return (h * 0.3).rounded()...(h * 0.8).rounded()
-    }
-
-    /// Up/down shares the height between editor and agent; sideways slides the sidebar.
-    private func gapDrag(total: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 4, coordinateSpace: .global)
-            .onChanged { v in
-                if gapAxis == nil {
-                    gapAxis = abs(v.translation.width) > abs(v.translation.height) ? .horizontal : .vertical
-                    Haptics.grab()
-                }
-                if gapAxis == .vertical {
-                    let start = splitStart ?? split
-                    splitStart = start
-                    let range = sidePanelRange
-                    split = Haptics.clamp(start + v.translation.height / total,
-                                          Double(range.lowerBound / total), Double(range.upperBound / total), was: split)
-                } else {
-                    slide = v.translation.width
-                }
-            }
-            .onEnded { v in
-                if gapAxis == .horizontal { settleSlide(v) }
-                gapAxis = nil
-                splitStart = nil
-            }
     }
 
     /// A thin invisible strip that slides the sidebar on or off screen.

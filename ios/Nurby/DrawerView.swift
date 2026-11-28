@@ -280,6 +280,11 @@ struct DrawerView: View {
                         if f.isSketch { Task { await design.editSketch(f.name) } } else if Self.editable(f) != nil { editFeature(f) }
                     }
                 }
+                // Room under the last row for the bar when it sits at the end (it is an overlay, so
+                // it takes no space of its own), plus a little more so it never ends at the edge.
+                if !design.features.isEmpty {
+                    Color.clear.frame(height: (shownMarker >= design.features.count ? Self.barHeight : 0) + 16)
+                }
             }
             .overlay(alignment: .topLeading) {
                 if !design.features.isEmpty { rollbackBar.offset(y: barY(shownMarker)) }
@@ -416,6 +421,11 @@ struct DrawerView: View {
         if k.contains("pattern") { return "square.grid.2x2" }
         if k.contains("mirror") { return "arrow.left.and.right.righttriangle.left.righttriangle.right" }
         if k.contains("plane") { return "square.stack.3d.up" }
+        if k.hasPrefix("box") { return "cube.fill" }
+        if k.hasPrefix("cylinder") { return "cylinder" }
+        if k.hasPrefix("sphere") { return "circle.fill" }
+        if k.hasPrefix("cone") { return "cone" }
+        if k.hasPrefix("torus") { return "lifepreserver" }
         return "cube.transparent"
     }
 }

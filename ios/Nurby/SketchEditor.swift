@@ -999,21 +999,24 @@ struct SketchBar: View {
             .buttonStyle(OpButtonStyle(name: "Cancel sketch", highlight: false))
             .accessibilityLabel("Cancel sketch")
             // Named while scrubbing, but lifting on it doesn't throw the sketch away.
-            .scrubItem("cancel", name: "Cancel sketch", in: scrub, usable: false)
+            .scrubItem("cancel", name: "Cancel sketch", symbol: "xmark", in: scrub, usable: false)
             Divider().frame(height: 28)
             // The tools scroll sideways when the bar is narrower than they are.
             ViewThatFits(in: .horizontal) {
                 tools
-                ScrollView(.horizontal) { tools }
-                    .scrollDisabled(scrub.scrubbing)
-                    .scrollIndicators(.hidden)
-                    .scrollEdgeEffectStyle(.soft, for: .horizontal)
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal) { tools }
+                        .scrollDisabled(scrub.scrubbing)
+                        .scrollIndicators(.hidden)
+                        .scrollEdgeEffectStyle(.soft, for: .horizontal)
+                        .onAppear { scrub.reveal = { id, anchor in withAnimation(.snappy(duration: 0.2)) { proxy.scrollTo(id, anchor: anchor) } } }
+                }
             }
             // Ends the line being drawn (pinned, so it is never scrolled out of sight).
             if controller.tool == .line && controller.chain.count >= 2 {
                 Button("Done") { if !scrub.blocksTaps { endChain() } }
                     .font(.subheadline.weight(.semibold))
-                    .scrubItem("done", name: "Done (end the line)", in: scrub)
+                    .scrubItem("done", name: "Done (end the line)", symbol: "checkmark.circle", in: scrub)
             }
             // Picked regions: save the sketch and extrude them (pinned, like Done).
             if regionCount > 0 {
@@ -1025,7 +1028,7 @@ struct SketchBar: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(regionCount == 1 ? "Extrude the picked region" : "Extrude \(regionCount) picked regions")
-                .scrubItem("extrude", name: regionCount == 1 ? "Extrude region" : "Extrude \(regionCount) regions", in: scrub)
+                .scrubItem("extrude", name: regionCount == 1 ? "Extrude region" : "Extrude \(regionCount) regions", symbol: "square.stack.3d.up.fill", in: scrub)
             }
             Divider().frame(height: 28)
             Button { if !scrub.blocksTaps { Task { await design.finishSketch() } } } label: {
@@ -1034,7 +1037,7 @@ struct SketchBar: View {
             }
             .buttonStyle(OpButtonStyle(name: "Finish sketch", highlight: false))
             .accessibilityLabel("Finish sketch")
-            .scrubItem("finish", name: "Finish sketch", in: scrub)
+            .scrubItem("finish", name: "Finish sketch", symbol: "checkmark", in: scrub)
         }
         .tint(.primary)
         .padding(.horizontal, 10)
@@ -1124,7 +1127,8 @@ struct SketchBar: View {
                 }
                 .buttonStyle(OpButtonStyle(name: t.label, highlight: false))
                 .accessibilityLabel(t.label)
-                .scrubItem(t.rawValue, name: t.label, in: scrub)
+                .scrubItem(t.rawValue, name: t.label, symbol: t.symbol, in: scrub)
+                .id(t.rawValue)
             }
             // Construction mode: what's drawn next is reference geometry.
             Button { if !scrub.blocksTaps { controller.construction.toggle() } } label: {
@@ -1135,12 +1139,14 @@ struct SketchBar: View {
             .buttonStyle(OpButtonStyle(name: "Construction", highlight: false))
             .accessibilityLabel("Construction geometry")
             .accessibilityValue(controller.construction ? "On" : "Off")
-            .scrubItem("construction", name: controller.construction ? "Construction (on)" : "Construction", in: scrub)
+            .scrubItem("construction", name: controller.construction ? "Construction (on)" : "Construction", symbol: "square.dashed", in: scrub)
+            .id("construction")
             Divider().frame(height: 28)
             Button { if !scrub.blocksTaps { startDimension() } } label: { Image(systemName: "ruler").frame(width: 36, height: 44) }
                 .buttonStyle(OpButtonStyle(name: "Dimension", highlight: false))
                 .disabled(!canDimension).accessibilityLabel("Dimension")
-                .scrubItem("dimension", name: canDimension ? "Dimension" : "Dimension (pick one or two things)", in: scrub, usable: canDimension)
+                .scrubItem("dimension", name: canDimension ? "Dimension" : "Dimension (pick one or two things)", symbol: "ruler", in: scrub, usable: canDimension)
+                .id("dimension")
             Menu {
                 let rules = self.rules
                 if rules.isEmpty {
@@ -1154,17 +1160,20 @@ struct SketchBar: View {
                 }
             } label: { Image(systemName: "link").frame(width: 36, height: 44) }
                 .accessibilityLabel("Constrain")
-                .scrubItem("constrain", name: "Constrain (tap for options)", in: scrub, usable: false)
+                .scrubItem("constrain", name: "Constrain (tap for options)", symbol: "link", in: scrub, usable: false)
+                .id("constrain")
             Button { if !scrub.blocksTaps { mirrorPicked() } } label: {
                 Image(systemName: "arrow.left.and.right.righttriangle.left.righttriangle.right").frame(width: 40, height: 44)
             }
                 .buttonStyle(OpButtonStyle(name: "Mirror", highlight: false))
                 .disabled(mirror == nil).accessibilityLabel("Mirror")
-                .scrubItem("mirror", name: mirror == nil ? "Mirror (pick the mirror line, then what to mirror)" : "Mirror", in: scrub, usable: mirror != nil)
+                .scrubItem("mirror", name: mirror == nil ? "Mirror (pick the mirror line, then what to mirror)" : "Mirror", symbol: "arrow.left.and.right.righttriangle.left.righttriangle.right", in: scrub, usable: mirror != nil)
+                .id("mirror")
             Button { if !scrub.blocksTaps { deletePicked() } } label: { Image(systemName: "trash").frame(width: 36, height: 44) }
                 .buttonStyle(OpButtonStyle(name: "Delete", highlight: false))
                 .disabled(deletable.isEmpty).accessibilityLabel("Delete")
-                .scrubItem("delete", name: deletable.isEmpty ? "Delete (pick something)" : "Delete", in: scrub, usable: !deletable.isEmpty)
+                .scrubItem("delete", name: deletable.isEmpty ? "Delete (pick something)" : "Delete", symbol: "trash", in: scrub, usable: !deletable.isEmpty)
+                .id("delete")
         }
         .fixedSize(horizontal: true, vertical: false)
     }

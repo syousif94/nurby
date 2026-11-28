@@ -7,6 +7,8 @@ MIT OR Apache-2.0).
 - Design spec: https://claude.ai/artifact/MUyGvmUUCU3p2DkCwX2KCW
 - Mockups (Day + Nord): https://claude.ai/artifact/8jN5mDzxMKrgy5T3rjwmUR
 
+After each change: build, commit, and deploy to SelfStore if it is running here (see `AGENTS.md`).
+
 ## Architecture (keep to this)
 - `vendor/solidcraft` — SolidCraft, vendored whole as a git submodule (github.com/tangency-labs/solidcraft).
   It is the kernel, the engine (`Session::execute`, dotted command ids) and the MCP tool layer.
@@ -21,8 +23,8 @@ MIT OR Apache-2.0).
   (or sketch bar) at the bottom left, and one right sidebar (`StudioView.sidebar`): the editor (drawer
   with features / parameters, undo, export; or a `FeaturePanel` with a back button, both inside one glass
   panel so only the content slides) above the agent
-  panel with its composer (`AgentComposer`) built in. The gap between them drags to share the height
-  (`sidebarSplit` in AppStorage; each panel 30–80% of the screen height, `sidePanelRange`, and the sidebar scrolls when they don't fit); dragging it or the sidebar's left edge sideways slides the sidebar
+  panel with its composer (`AgentComposer`) built in. Each is a fixed 80% of the sidebar's height
+  (`sidePanelShare`, not resizable), so the sidebar scrolls; the sidebar's left edge drags sideways to slide it
   off, and it is pulled back from the right screen edge. There is no sheet: an upright iPhone uses the bottom dock (below); on narrow screens the show-sidebar button sits above the tools. Hidden panels slide past the safe area. Composer: model menu (recent/suggested, "All models…" = Settings), image "+"
   (pen markup, snapshot of view, photos, files). Pen markup (`MarkupView`, PencilKit) freezes a
   `ViewportHandle` snapshot, draws over it, and attaches the cropped composite. Manual modelling (`SketchEditor.swift`, `FeaturePanel.swift`,
@@ -78,6 +80,7 @@ edges as points (`edgePoints`, sent as `solid.fillet/chamfer {edges}`), since ea
 Values that don't build turn the field red (`FeaturePanel.invalid`) instead of showing the kernel's error.
 Rollback bar: a gripper row in the feature list at the timeline marker (`timeline.roll_to`); dragging it
 previews live, rows past it dim, release commits one undoable step; "Roll back to here" in the row menu.
+The list ends with a spacer (the bar's height when it sits at the end, plus 16 pt) so the bar can always scroll into view.
 Versions (`Versions.swift`, `VersionsView.swift`): the design file is always the current branch's
 workspace; `Designs/.<name>.versions/` holds `index.json`, version files and parked branch workspaces.
 Save version, view (read-only, autosave off) / restore (saves "Before restoring" first), branch from now
@@ -114,8 +117,9 @@ toggle draws construction geometry (`construction:true`; circles via `sketch.con
 Other sketches (`DesignModel.sketches`, built part of the timeline) are drawn on their planes in 3D (`ViewportView.sketchNode`);
 with Project they also show flattened onto the open sketch as dashed purple (`Sketch.references`) and a tap brings
 one in (`sketch.project {sketch, curve}`). The sketch bar's tools scroll (`ViewThatFits`) between the pinned ✕ and ✓ (Done for a line chain is pinned too). Both bars scrub
-(`ToolScrub` / `toolScrubber` in OperationsBar.swift): hold 0.35 s to name the tool under the finger, slide to read the
-others (haptic tick each), lift to use it (menus and Cancel sketch only name themselves; lift off the bar to use nothing).
+(`ToolScrub` / `toolScrubber` in OperationsBar.swift): touching a tool at once shows its icon and name above it (`ToolPreview`), sliding reads the
+others (haptic tick each; a scrolling bar follows the finger at its ends, `ToolScrub.reveal`), lifting uses it (the Constrain menu and Cancel sketch only name themselves; lifting off
+the bar or moving up/down uses nothing). New sketch and Add shape are plain tools that open a chooser popover (`ChooserList`).
 Sketch hints and errors sit above the bar (measured offset), never over it, and the Project hint ignores touches.
 Snapping (`SketchController.snap`): existing points (ids) > line midpoints (`"mid:<line>"`, held there) > on a curve
 (`"on:<curve>:x,y"`, held on it) > lined up with another point's x/y (dotted orange guides) > grid; an orange marker and
@@ -137,12 +141,27 @@ Sketch mirror: in Select, pick the mirror line first (a line or the X/Y axis), t
 button runs `sketch.mirror {line, entities}` (SolidCraft adds the symmetry constraints).
 Bottom dock: the editor and agent (after the Selected panel on small screens) in one horizontal ScrollView, each 40–70% of the screen width, 80–95% on small screens where the contents need it (`dockLimits`; 16 pt `dockGap`,
 `dockSelectedFraction` / `dockEditorFraction` / `dockAgentFraction` in AppStorage, 45% each by default so both fit); the gap between them
-drags to move width from one to the other (its handle hangs off the next panel, so only panels are snap targets), and the row scrolls when they don't fit. With the Selected panel, the row is inset (`dockInset`) so panels settle centred and it opens on the editor, centred (`dockPage` = 1). Every panel resize (dock edge, tools, sidebar gap,
+drags to move width from one to the other (its handle hangs off the next panel, so only panels are snap targets), and the row scrolls when they don't fit. With the Selected panel, the row is inset (`dockInset`) so panels settle centred and it opens on the editor, centred (`dockPage` = 1). Every panel resize (dock edge, tools,
 dock column gap) taps a haptic when the drag takes hold and a firmer one at its size limit (`Haptics` in StudioView.swift).
 Thumbnails render on a background queue with one kept `SCNRenderer`; the start page redraws via `Thumbnails.updates`.
 Costs (`Pricing.swift`, same table as Traces'): model lists show $ in / out per million tokens (Claude list prices by id,
 since the Models API has none; OpenRouter's `pricing`). Each model call's usage (`_usage` on the reply) is priced (OpenRouter's
 reported `usage.cost` first) and shown under that step's reply, or on its first tool call when it has no text; the panel header
 shows the chat's running total (`AgentSession.total`, saved with the chat; recent chats show it too).
+Agent screenshots: nurby-core installs SolidCraft's CPU rasterizer as the headless renderer (`install_renderer`), and
+`ToolResult.images` carries MCP image content; `AgentSession` shows the picture on the tool row and sends it to the model
+as a user turn after the tool results (both providers' chat formats take tool results as text only). Tool rows tap open to their
+arguments and result (`Entry.arguments` / `result`, pretty JSON, saved with the chat). Both providers stream (`SSE.events`):
+the Claude API asks for `thinking: {type: "adaptive", display: "summarized"}` where the Models API lists adaptive thinking
+(`ModelInfo.supportsAdaptiveThinking`) and rebuilds the content blocks (signatures included) from the deltas; OpenRouter shows
+`delta.reasoning` when a model sends it. Each model call's thinking is one `.thinking` entry, `live` while it streams, shown as a
+"Thinking…" row with its last four lines that taps open to the whole text. Primitives (box, cylinder, sphere, cone,
+torus; `FeatureKind.primitives`) are timeline features like any other: the drawer lists them, tapping opens their panel (sizes as
+`dN` inputs, operation, placement point `corner` / `base` / `center` via `timeline.edit`), and "Add shape" in the bar makes a new one
+(on the picked face, else the origin) with live preview. While a primitive panel is open, `DesignModel.mover` puts a blue handle at
+its placement point in the view; the shape's bodies render see-through (40%, edges solid; `Coordinator.ghosted`); a one-finger drag starting on the shape or handle moves it over the ground (square to the view when
+seen from the side), the body nodes follow the finger and the model is rebuilt on release.
+Keyboard: while one covers the screen (`keyboardWillChangeFrame`, measured against the screen, so a hardware keyboard's bar or a
+stale one after rotating doesn't count) a Done strip sits over it (`StudioView.keyboardDone`, `safeAreaInset`, light blur).
 Not yet: arcs in the touch sketcher,
 voice input, a Metal/wgpu viewport, the 60 fps / 50-feature gate on an iPad.

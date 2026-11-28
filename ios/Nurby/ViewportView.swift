@@ -36,6 +36,9 @@ struct ViewportView: UIViewRepresentable {
     var onRegion: ((Int) -> Void)? = nil
     /// Sketches drawn on their planes over the model (thin cyan lines, construction fainter).
     var sketches: [Sketch] = []
+    /// A shape being placed (a primitive's panel is open): a handle at its placement point, and a
+    /// one-finger drag that starts on the shape or the handle moves it (see `Mover`).
+    var mover: Mover? = nil
     var onPick: (DesignModel.Pick?) -> Void
     @Environment(\.colorScheme) private var scheme
 
@@ -67,6 +70,9 @@ struct ViewportView: UIViewRepresentable {
         root.addChildNode(regions)
         let sketchLines = SCNNode()
         root.addChildNode(sketchLines)
+        let moverNode = Self.moverNode()
+        moverNode.isHidden = true
+        root.addChildNode(moverNode)
 
         let camera = SCNNode()
         camera.camera = SCNCamera()
@@ -94,6 +100,7 @@ struct ViewportView: UIViewRepresentable {
         c.affected = affected
         c.regionsNode = regions
         c.sketchesNode = sketchLines
+        c.moverNode = moverNode
         c.camera = camera
         handle?.view = view
         handle?.coordinator = c
@@ -112,6 +119,7 @@ struct ViewportView: UIViewRepresentable {
     func updateUIView(_ view: SCNView, context: Context) {
         let c = context.coordinator
         c.onPick = onPick
+        c.mover = mover
         c.onRegion = onRegion
         if c.regionPick != regions || c.regionsDark != (scheme == .dark) {
             c.regionPick = regions
@@ -150,6 +158,7 @@ struct ViewportView: UIViewRepresentable {
             c.empty = meshes.isEmpty
             c.shown = []
             c.shownAffected = []
+            c.ghosted = []   // the new nodes are opaque
             c.highlight?.childNodes.forEach { $0.removeFromParentNode() }   // picks renumber with the model
             c.affected?.childNodes.forEach { $0.removeFromParentNode() }
         }
@@ -172,6 +181,24 @@ struct ViewportView: UIViewRepresentable {
             }
             if view.bounds.isEmpty || later { DispatchQueue.main.async(execute: go) } else { go() }
         }
+        // The shape a primitive's panel is placing shows see-through, so what it sits on or cuts
+        // into stays visible (its edges stay solid).
+        let ghost = sketch == nil ? mover?.bodies ?? [] : []
+        if c.ghosted != ghost {
+            c.ghosted = ghost
+            for n in c.bodies?.childNodes ?? [] {
+                guard let mat = n.geometry?.firstMaterial, n.name != nil else { continue }
+                let on = ghost.contains(n.name ?? "")
+                mat.transparency = on ? 0.4 : 1
+                mat.transparencyMode = on ? .dualLayer : .default
+                mat.writesToDepthBuffer = !on
+            }
+        }
+        if c.dragging == nil {
+            c.moverNode?.isHidden = mover == nil || sketch != nil
+            if let mover { c.moverNode?.simdPosition = SIMD3<Float>(mover.point) }
+            c.scaleMover()
+        }
         if c.shown != selection {
             c.shown = selection
             c.highlight?.childNodes.forEach { $0.removeFromParentNode() }
@@ -193,6 +220,7 @@ struct ViewportView: UIViewRepresentable {
     @MainActor final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         weak var view: SCNView?
         var layoutKey: Int?
+        var ghosted: Set<String> = []
         var root: SCNNode?, bodies: SCNNode?, highlight: SCNNode?, affected: SCNNode?, camera: SCNNode?, regionsNode: SCNNode?
         var sketchesNode: SCNNode?
         var shownSketches: [Sketch] = []
@@ -210,6 +238,92 @@ struct ViewportView: UIViewRepresentable {
         }
         var onPick: ((DesignModel.Pick?) -> Void)?
         weak var handle: ViewportHandle?
+
+        // MARK: Moving a shape
+        var mover: Mover?
+        var moverNode: SCNNode?
+        /// A drag moving the shape: the plane it slides in (model mm), where the finger grabbed it
+        /// relative to the placement point, and where the placement point started.
+        var dragging: (origin: SIMD3<Double>, normal: SIMD3<Double>, grab: SIMD3<Double>, start: SIMD3<Double>)?
+        private var lastSent = CACurrentMediaTime()
+
+        /// The handle keeps about the same size on screen.
+        func scaleMover() {
+            guard let n = moverNode, !n.isHidden else { return }
+            n.simdScale = SIMD3(repeating: max(distance * 0.0055, 0.03))
+        }
+
+        /// A screen point's ray in model mm.
+        func ray(_ at: CGPoint) -> (SIMD3<Double>, SIMD3<Double>)? {
+            guard let view, let root else { return nil }
+            let near = root.simdConvertPosition(SIMD3(view.unprojectPoint(SCNVector3(Float(at.x), Float(at.y), 0))), from: nil)
+            let far = root.simdConvertPosition(SIMD3(view.unprojectPoint(SCNVector3(Float(at.x), Float(at.y), 1))), from: nil)
+            return (SIMD3<Double>(near), SIMD3<Double>(far) - SIMD3<Double>(near))
+        }
+
+        static func hit(_ ray: (SIMD3<Double>, SIMD3<Double>), plane o: SIMD3<Double>, _ n: SIMD3<Double>) -> SIMD3<Double>? {
+            let denom = simd_dot(ray.1, n)
+            guard abs(denom) > 1e-9 else { return nil }
+            let t = simd_dot(o - ray.0, n) / denom
+            return t > 0 ? ray.0 + ray.1 * t : nil
+        }
+
+        /// Starts moving the shape if the finger is on it (or on the handle): it slides over the
+        /// ground (level with its placement point), or, seen from the side, square to the view.
+        func beginMove(at p: CGPoint) -> Bool {
+            guard let mover, let view, let root, let r = ray(p) else { return false }
+            let anchor = SCNVector3(Float(mover.point.x), Float(mover.point.y), Float(mover.point.z))
+            let sp = view.projectPoint(root.convertPosition(anchor, to: nil))
+            let nearHandle = sp.z > 0 && sp.z < 1 && hypot(CGFloat(sp.x) - p.x, CGFloat(sp.y) - p.y) < 36
+            let hits = view.hitTest(p, options: [.searchMode: SCNHitTestSearchMode.closest.rawValue, .categoryBitMask: ViewportView.bodyCategory])
+            let onShape = hits.first.map { h in mover.bodies.contains(h.node.name ?? "") } ?? false
+            guard nearHandle || onShape else { return false }
+            let dir = simd_normalize(r.1)
+            let z = SIMD3<Double>(0, 0, 1)
+            let normal = abs(simd_dot(dir, z)) > 0.3 ? z : simd_normalize(-dir)
+            let grabbed: SIMD3<Double>
+            if onShape, !nearHandle, let h = hits.first {
+                let w = root.simdConvertPosition(h.simdWorldCoordinates, from: nil)
+                grabbed = Self.hit(r, plane: mover.point, normal) ?? SIMD3<Double>(w)
+            } else {
+                grabbed = Self.hit(r, plane: mover.point, normal) ?? mover.point
+            }
+            dragging = (mover.point, normal, grabbed - mover.point, mover.point)
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            return true
+        }
+
+        func continueMove(at p: CGPoint, ended: Bool) {
+            guard let d = dragging, let mover, let r = ray(p), let h = Self.hit(r, plane: d.origin, d.normal) else {
+                if ended { dragging = nil }
+                return
+            }
+            var point = h - d.grab
+            // Over another body's upward face (dragging over the ground), the shape sits on it.
+            if d.normal.z > 0.99, let view, let root {
+                let hits = view.hitTest(p, options: [.searchMode: SCNHitTestSearchMode.all.rawValue, .categoryBitMask: ViewportView.bodyCategory])
+                if let top = hits.first(where: { !mover.bodies.contains($0.node.name ?? "") && $0.node.name != nil }) {
+                    let n = root.simdConvertVector(top.simdWorldNormal, from: nil)
+                    if simd_normalize(n).z > 0.7 {
+                        let w = SIMD3<Double>(root.simdConvertPosition(top.simdWorldCoordinates, from: nil))
+                        point = SIMD3(w.x - d.grab.x, w.y - d.grab.y, w.z)
+                    }
+                }
+            }
+            // Whole millimetres (tenths when zoomed right in), so the values stay readable.
+            let step = distance < 40 ? 0.1 : 1.0
+            point = (point / step).rounded(.toNearestOrAwayFromZero) * step
+            moverNode?.simdPosition = SIMD3<Float>(point)
+            // The shape follows the finger at once; the model is rebuilt there when it lets go.
+            let delta = SIMD3<Float>(point - d.start)
+            for n in bodies?.childNodes ?? [] where mover.bodies.contains(n.name ?? "") { n.simdPosition = delta }
+            let now = CACurrentMediaTime()
+            if ended || now - lastSent > 0.05 {
+                lastSent = now
+                mover.move(point, ended)
+            }
+            if ended { dragging = nil }
+        }
 
         // MARK: Camera
         // The camera orbits `target` at `distance`; `orientation` is its rotation (it looks down
@@ -242,6 +356,7 @@ struct ViewportView: UIViewRepresentable {
             camera.simdPosition = target + orientation.act(SIMD3(0, 0, 1)) * distance
             camera.camera?.zNear = Double(max(distance / 1000, 0.01))
             camera.camera?.zFar = Double(max(distance * 20, 2000))
+            scaleMover()
             if publish { handle?.orientation = orientation }
         }
 
@@ -368,6 +483,21 @@ struct ViewportView: UIViewRepresentable {
 
         @objc func orbitPan(_ g: UIPanGestureRecognizer) {
             guard !inSketch else { return }
+            if g.state == .began, mover != nil {
+                // Where the finger first touched (the pan begins a few points later).
+                let p = g.location(in: g.view), t0 = g.translation(in: g.view)
+                if beginMove(at: CGPoint(x: p.x - t0.x, y: p.y - t0.y)) { stopMotion() }
+            }
+            if dragging != nil {
+                switch g.state {
+                case .changed: continueMove(at: g.location(in: g.view), ended: false)
+                case .ended: continueMove(at: g.location(in: g.view), ended: true)
+                case .cancelled, .failed:
+                    continueMove(at: g.location(in: g.view), ended: true)
+                default: break
+                }
+                return
+            }
             let t = g.translation(in: g.view)
             switch g.state {
             case .began: stopMotion(); lastPan = .zero; fallthrough
@@ -679,6 +809,27 @@ struct ViewportView: UIViewRepresentable {
     }
 
     /// A 200 mm grid on the XY plane, 10 mm cells.
+    /// The placement handle of a shape being moved: a blue ball with a ring around it, drawn over
+    /// the model so it can always be seen and grabbed.
+    static func moverNode() -> SCNNode {
+        let node = SCNNode()
+        let color = UIColor.systemBlue
+        let ball = SCNNode(geometry: SCNSphere(radius: 0.9))
+        let ring = SCNNode(geometry: SCNTorus(ringRadius: 2.2, pipeRadius: 0.22))
+        ring.eulerAngles.x = .pi / 2   // lies in the model's XY plane (the root turns Z-up into Y-up)
+        for n in [ball, ring] {
+            let m = SCNMaterial()
+            m.diffuse.contents = color
+            m.lightingModel = .constant
+            m.readsFromDepthBuffer = false
+            m.writesToDepthBuffer = false
+            n.geometry?.materials = [m]
+            n.renderingOrder = 100
+            node.addChildNode(n)
+        }
+        return node
+    }
+
     static func grid(dark: Bool) -> SCNNode {
         var pts: [SCNVector3] = []
         let half: Float = 100
@@ -758,4 +909,13 @@ final class SizedSCNView: SCNView {
         let size = bounds.size, report = onResize
         DispatchQueue.main.async { report?(size) }
     }
+}
+
+/// A shape being placed in the view: where its placement point is, the bodies it shows as, and
+/// what to do as it is dragged (`ended` once the finger lifts).
+struct Mover: Equatable {
+    var point: SIMD3<Double>
+    var bodies: Set<String>
+    var move: (SIMD3<Double>, _ ended: Bool) -> Void
+    static func == (a: Mover, b: Mover) -> Bool { a.point == b.point && a.bodies == b.bodies }
 }

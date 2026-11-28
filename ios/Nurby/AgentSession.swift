@@ -7,14 +7,19 @@ import UIKit
 @MainActor @Observable
 final class AgentSession {
     struct Entry: Identifiable {
-        enum Kind { case user, agent, tool(ok: Bool), error }
+        enum Kind { case user, agent, thinking, tool(ok: Bool), error }
         let id = UUID()
         let kind: Kind
         var text: String
         var context: String? = nil
         var images: [UIImage] = []
+        /// Tool calls: the call's arguments (pretty JSON) and what it returned, shown when the row is expanded.
+        var arguments: String? = nil
+        var result: String? = nil
         /// The model call that produced this reply (or, with no reply text, this step's first tool call).
         var usage: Usage? = nil
+        /// Thinking that is still streaming in.
+        var live = false
     }
 
     /// A saved conversation (Application Support/Chats/<id>.json): what the recent-chats list shows.
@@ -175,12 +180,13 @@ final class AgentSession {
             switch e["k"] as? String {
             case "user": kind = .user
             case "agent": kind = .agent
+            case "thinking": kind = .thinking
             case "tool": kind = .tool(ok: true)
             case "toolError": kind = .tool(ok: false)
             case "error": kind = .error
             default: return nil
             }
-            return Entry(kind: kind, text: text, context: e["c"] as? String, usage: Usage(json: e["u"]))
+            return Entry(kind: kind, text: text, context: e["c"] as? String, arguments: e["a"] as? String, result: e["r"] as? String, usage: Usage(json: e["u"]))
         }
         total = Usage(json: obj["usage"]) ?? Usage()
         history = obj["history"] as? [[String: Any]] ?? []
@@ -205,12 +211,15 @@ final class AgentSession {
             switch e.kind {
             case .user: k = "user"
             case .agent: k = "agent"
+            case .thinking: k = "thinking"
             case .tool(let ok): k = ok ? "tool" : "toolError"
             case .error: k = "error"
             }
             var out: [String: Any] = ["k": k, "t": e.text]
             if let c = e.context { out["c"] = c }
             if let u = e.usage { out["u"] = u.json }
+            if let a = e.arguments { out["a"] = String(a.prefix(4000)) }
+            if let r = e.result { out["r"] = String(r.prefix(4000)) }
             return out
         }
         // Pictures are large: keep the words, note that a picture was there.
@@ -316,17 +325,41 @@ final class AgentSession {
         for _ in 0..<maxSteps {
             if Task.isCancelled { return }
             let message: [String: Any]
+            // The model's thinking streams into one row per call, opened by its first piece.
+            var thinking: UUID?
+            let think: @MainActor (String) -> Void = { [weak self] piece in
+                guard let self else { return }
+                if let id = thinking, let i = self.entries.lastIndex(where: { $0.id == id }) {
+                    self.entries[i].text += piece
+                } else {
+                    let e = Entry(kind: .thinking, text: piece.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : piece, live: true)
+                    thinking = e.id
+                    self.entries.append(e)
+                }
+            }
+            defer {
+                if let id = thinking, let i = entries.lastIndex(where: { $0.id == id }) {
+                    entries[i].live = false
+                    entries[i].text = entries[i].text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if entries[i].text.isEmpty { entries.remove(at: i) }
+                }
+            }
             do {
                 switch provider {
                 case .anthropic:
                     let m = info(model) ?? ModelInfo(id: model, name: model, acceptsImages: true)
-                    message = try await Anthropic.complete(key: key, model: m, system: system, history: history, tools: tools)
+                    message = try await Anthropic.complete(key: key, model: m, system: system, history: history, tools: tools, onThinking: think)
                 case .openRouter:
-                    message = try await OpenRouter.complete(key: key, model: model, price: info(model)?.price, messages: [["role": "system", "content": system]] + history, tools: tools)
+                    message = try await OpenRouter.complete(key: key, model: model, price: info(model)?.price,
+                                                            messages: [["role": "system", "content": system]] + history, tools: tools, onThinking: think)
                 }
             } catch {
                 if !Task.isCancelled { entries.append(.init(kind: .error, text: error.localizedDescription)) }
                 return
+            }
+            if let id = thinking, let i = entries.lastIndex(where: { $0.id == id }) {
+                entries[i].live = false
+                entries[i].text = entries[i].text.trimmingCharacters(in: .whitespacesAndNewlines)
             }
             if Task.isCancelled { return }
             let usage = message["_usage"] as? Usage
@@ -345,6 +378,7 @@ final class AgentSession {
             if calls.isEmpty { return }
 
             var changed = false
+            var shots: [UIImage] = []
             for call in calls {
                 let id = call["id"] as? String ?? UUID().uuidString
                 let fn = call["function"] as? [String: Any] ?? [:]
@@ -354,11 +388,15 @@ final class AgentSession {
                 let i = entries.count
                 let callUsage = stepUsage
                 stepUsage = nil
-                entries.append(.init(kind: .tool(ok: true), text: label + "…", usage: callUsage))
+                let pretty = Self.pretty(args)
+                entries.append(.init(kind: .tool(ok: true), text: label + "…", arguments: pretty, usage: callUsage))
                 let result = await Task.detached { () -> ToolResult in
-                    do { return try studio.callTool(name: name, argsJson: args) } catch { return ToolResult(text: "\(error)", isError: true) }
+                    do { return try studio.callTool(name: name, argsJson: args) } catch { return ToolResult(text: "\(error)", images: [], isError: true) }
                 }.value
-                entries[i] = .init(kind: .tool(ok: !result.isError), text: result.isError ? "\(label): \(result.text.prefix(200))" : label, usage: callUsage)
+                let pictures = result.images.compactMap { Data(base64Encoded: $0.data).flatMap(UIImage.init(data:)) }
+                entries[i] = .init(kind: .tool(ok: !result.isError), text: result.isError ? "\(label): \(result.text.prefix(200))" : label,
+                                   images: pictures, arguments: pretty, result: Self.pretty(result.text), usage: callUsage)
+                shots += pictures
                 var text = result.text
                 if text.count > maxToolText {
                     text = String(text.prefix(maxToolText)) + "\n…[cut: \(text.count - maxToolText) more characters; ask for less, e.g. with filter/limit/compact]"
@@ -367,6 +405,17 @@ final class AgentSession {
                 if result.isError { toolMessage["_is_error"] = true }
                 history.append(toolMessage)
                 if !Self.readOnly.contains(name) { changed = true }
+            }
+            // Tool results are text only in the chat format both providers take here, so pictures a tool
+            // returned (`screenshot`) follow the results as a user turn the model can see.
+            if !shots.isEmpty {
+                if modelSeesImages {
+                    var parts: [[String: Any]] = [["type": "text", "text": "[\(shots.count == 1 ? "The picture" : "The \(shots.count) pictures") your screenshot call returned.]"]]
+                    for img in shots { if let url = Self.dataURL(img) { parts.append(["type": "image_url", "image_url": ["url": url]]) } }
+                    history.append(["role": "user", "content": parts])
+                } else {
+                    history.append(["role": "user", "content": "[The screenshot was taken, but this model can't see pictures.]"])
+                }
             }
             if changed { turnChanged = true; await design.refresh() }
         }
@@ -397,6 +446,15 @@ final class AgentSession {
 
     private static let readOnly: Set<String> = ["version", "list_commands", "describe_command", "inspect_design", "measure",
                                                 "body_topology", "skill_reference", "screenshot", "running", "pending", "check_parameters"]
+
+    /// JSON pretty-printed for the expanded tool row; other text as it is.
+    private static func pretty(_ text: String) -> String {
+        guard let obj = try? JSONSerialization.jsonObject(with: Data(text.utf8), options: [.fragmentsAllowed]),
+              obj is [String: Any] || obj is [Any],
+              let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]),
+              let out = String(data: data, encoding: .utf8) else { return text }
+        return out
+    }
 
     /// A short line for the chat: the tool and, for `execute`, the command it ran.
     private static func label(_ name: String, _ args: String) -> String {

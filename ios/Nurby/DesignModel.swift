@@ -76,6 +76,8 @@ final class DesignModel {
     /// The regions of the sketch an extrude panel works on, shown on its plane in the viewport
     /// (tap to choose); nil when no panel is choosing profiles.
     var regionPick: RegionPick?
+    /// A shape being placed by its panel: dragged in the view (`ViewportView.mover`).
+    var mover: Mover?
     /// For each pick, the features that made it (topology names like `F3:blend(F2:side:l1|…)`),
     /// keyed by pick id; and all of them together, for the drawer to highlight.
     private(set) var pickOrigins: [String: [Feature]] = [:]

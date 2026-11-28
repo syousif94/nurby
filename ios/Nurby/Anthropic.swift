@@ -25,13 +25,15 @@ struct ModelInfo: Identifiable, Hashable {
     var acceptsImages: Bool
     /// Claude API only: whether the model takes `output_config.effort`.
     var supportsEffort = false
+    /// Claude API only: whether the model takes `thinking: {type: "adaptive"}`.
+    var supportsAdaptiveThinking = false
     /// Dollars per million tokens, when known.
     var price: Price? = nil
 
     var shortName: String { name.split(separator: ":").last.map { $0.trimmingCharacters(in: .whitespaces) } ?? name }
 }
 
-/// A minimal Claude API client: the model list and non-streaming Messages API calls with tools.
+/// A minimal Claude API client: the model list and streamed Messages API calls with tools.
 /// Swift has no official Anthropic SDK, so this is raw HTTP.
 ///
 /// The agent keeps its conversation in OpenAI chat format (what OpenRouter takes); this converts it to
@@ -65,11 +67,18 @@ enum Anthropic {
                 func supported(_ name: String) -> Bool { (caps?[name] as? [String: Any])?["supported"] as? Bool ?? false }
                 out.append(ModelInfo(id: id, name: m["display_name"] as? String ?? id,
                                      acceptsImages: caps == nil ? true : supported("image_input"),
-                                     supportsEffort: supported("effort"), price: Price.claude(id)))
+                                     supportsEffort: supported("effort"), supportsAdaptiveThinking: adaptive(caps),
+                                     price: Price.claude(id)))
             }
             after = (obj["has_more"] as? Bool ?? false) ? obj["last_id"] as? String : nil
         } while after != nil
         return out
+    }
+
+    /// Whether the Models API lists adaptive thinking for a model (`capabilities.thinking.types.adaptive`).
+    private static func adaptive(_ caps: [String: Any]?) -> Bool {
+        let types = (caps?["thinking"] as? [String: Any])?["types"] as? [String: Any]
+        return (types?["adaptive"] as? [String: Any])?["supported"] as? Bool ?? false
     }
 
     /// Checks a key by listing models with it.
@@ -78,16 +87,19 @@ enum Anthropic {
         return "Key works · \(n) models"
     }
 
-    /// One Messages API call. `history` and `tools` are in the agent's OpenAI chat format; the reply
+    /// One streamed Messages API call. `history` and `tools` are in the agent's OpenAI chat format; the reply
     /// comes back in that format too (`content`, `tool_calls`), with the raw blocks under `_anthropic`.
-    @MainActor static func complete(key: String, model: ModelInfo, system: String, history: [[String: Any]], tools: [[String: Any]]) async throws -> [String: Any] {
+    /// `onThinking` gets each piece of Claude's summarized thinking as it streams in.
+    @MainActor static func complete(key: String, model: ModelInfo, system: String, history: [[String: Any]], tools: [[String: Any]],
+                                    onThinking: @MainActor (String) -> Void = { _ in }) async throws -> [String: Any] {
         var req = request(base.appending(path: "messages"), key: key)
         req.httpMethod = "POST"
         req.timeoutInterval = 600
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         var body: [String: Any] = [
             "model": model.id,
-            "max_tokens": 16000,
+            "max_tokens": 32000,
+            "stream": true,
             "system": system,
             "messages": messages(from: history),
             // Caches the tools, system prompt and conversation so far: each step of the tool loop
@@ -95,6 +107,8 @@ enum Anthropic {
             "cache_control": ["type": "ephemeral"],
         ]
         if !tools.isEmpty { body["tools"] = tools.compactMap(tool(from:)) }
+        // Thinking is hidden by default on current models; ask for a readable summary so the chat can show it.
+        if model.supportsAdaptiveThinking { body["thinking"] = ["type": "adaptive", "display": "summarized"] }
         // Modelling is multi-step agentic work: think harder than Claude Opus 5.5's `medium` default.
         if model.supportsEffort { body["output_config"] = ["effort": "high"] }
         if fallbackModels.contains(model.id) {
@@ -103,18 +117,62 @@ enum Anthropic {
             body["fallbacks"] = "default"
         }
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        try check(resp, data)
-        guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw APIError(message: "The Claude API sent something that isn't JSON")
+
+        // Rebuild the message from the stream: blocks by index, then the stop reason and usage.
+        var blocks: [Int: [String: Any]] = [:]
+        var toolJSON: [Int: String] = [:]
+        var message: [String: Any] = [:]
+        var usageObj: [String: Any] = [:]
+        var thought = false
+        try await SSE.events(req, service: "The Claude API") { event in
+            switch event["type"] as? String {
+            case "message_start":
+                message = event["message"] as? [String: Any] ?? [:]
+                usageObj = message["usage"] as? [String: Any] ?? [:]
+            case "content_block_start":
+                guard let i = event["index"] as? Int, let b = event["content_block"] as? [String: Any] else { break }
+                blocks[i] = b
+            case "content_block_delta":
+                guard let i = event["index"] as? Int, var block = blocks[i], let d = event["delta"] as? [String: Any] else { break }
+                func append(_ key: String, _ piece: String) { block[key] = (block[key] as? String ?? "") + piece }
+                switch d["type"] as? String {
+                case "text_delta": append("text", d["text"] as? String ?? "")
+                case "thinking_delta":
+                    let piece = d["thinking"] as? String ?? ""
+                    if !piece.isEmpty {
+                        // A new thinking block (thinking between tool calls) starts a new paragraph.
+                        if thought && (block["thinking"] as? String ?? "").isEmpty { onThinking("\n\n") }
+                        thought = true
+                        onThinking(piece)
+                    }
+                    append("thinking", piece)
+                case "signature_delta": append("signature", d["signature"] as? String ?? "")
+                case "input_json_delta": toolJSON[i, default: ""] += d["partial_json"] as? String ?? ""
+                default: break
+                }
+                blocks[i] = block
+            case "content_block_stop":
+                guard let i = event["index"] as? Int, let json = toolJSON.removeValue(forKey: i) else { break }
+                blocks[i]?["input"] = json.isEmpty ? [String: Any]() : (try? JSONSerialization.jsonObject(with: Data(json.utf8))) ?? [String: Any]()
+            case "message_delta":
+                if let d = event["delta"] as? [String: Any] { message.merge(d) { $1 } }
+                if let u = event["usage"] as? [String: Any] { usageObj.merge(u.filter { !($0.value is NSNull) }) { $1 } }
+            case "error":
+                let err = event["error"] as? [String: Any]
+                throw APIError(message: "Claude API: \(err?["message"] as? String ?? "the stream failed")")
+            default: break
+            }
         }
-        let content = obj["content"] as? [[String: Any]] ?? []
-        switch obj["stop_reason"] as? String {
+        message["usage"] = usageObj
+        let content = blocks.keys.sorted().compactMap { blocks[$0] }
+        switch message["stop_reason"] as? String {
         case "refusal":
-            let why = ((obj["stop_details"] as? [String: Any])?["explanation"] as? String).map { ": \($0)" } ?? "."
+            let why = ((message["stop_details"] as? [String: Any])?["explanation"] as? String).map { ": \($0)" } ?? "."
             throw APIError(message: "Claude declined this request\(why) Try rephrasing it, or another model.")
         case "max_tokens" where content.contains(where: { $0["type"] as? String == "tool_use" }):
             throw APIError(message: "Claude's reply was cut off mid-step. Say “continue” to try again.")
+        case nil:
+            throw APIError(message: "The Claude API stream ended early. Say “continue” to try again.")
         default: break
         }
         let text = content.filter { $0["type"] as? String == "text" }.compactMap { $0["text"] as? String }.joined(separator: "\n\n")
@@ -124,10 +182,10 @@ enum Anthropic {
             return ["id": b["id"] as? String ?? UUID().uuidString, "type": "function",
                     "function": ["name": b["name"] as? String ?? "", "arguments": args]]
         }
-        var message: [String: Any] = ["role": "assistant", "content": text.isEmpty ? NSNull() : text, "_anthropic": content]
-        message["_usage"] = usage(obj, model: model)
-        if !calls.isEmpty { message["tool_calls"] = calls }
-        return message
+        var out: [String: Any] = ["role": "assistant", "content": text.isEmpty ? NSNull() : text, "_anthropic": content]
+        out["_usage"] = usage(message, model: model)
+        if !calls.isEmpty { out["tool_calls"] = calls }
+        return out
     }
 
     /// The call's tokens, priced by the model that answered (a refusal fallback can switch models).
@@ -259,5 +317,27 @@ enum Anthropic {
         let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         let msg = (obj?["error"] as? [String: Any])?["message"] as? String ?? String(data: data, encoding: .utf8) ?? ""
         throw APIError(message: "Claude API \(http.statusCode): \(msg)")
+    }
+}
+
+/// Server-sent events over URLSession: each `data:` line's JSON object, in order.
+enum SSE {
+    @MainActor static func events(_ req: URLRequest, service: String, _ handle: @MainActor ([String: Any]) throws -> Void) async throws {
+        let (bytes, resp) = try await URLSession.shared.bytes(for: req)
+        if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            var body = ""
+            for try await line in bytes.lines { body += line + "\n"; if body.count > 8000 { break } }
+            let obj = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any]
+            let msg = (obj?["error"] as? [String: Any])?["message"] as? String ?? body
+            throw Anthropic.APIError(message: "\(service) \(http.statusCode): \(msg)")
+        }
+        for try await line in bytes.lines {
+            try Task.checkCancellation()
+            guard line.hasPrefix("data:") else { continue }
+            let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+            if payload == "[DONE]" { break }
+            guard let obj = try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any] else { continue }
+            try handle(obj)
+        }
     }
 }

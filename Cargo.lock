@@ -2576,6 +2576,7 @@ dependencies = [
  "serde_json",
  "solidcraft-engine",
  "solidcraft-mcp",
+ "solidcraft-viewport",
  "thiserror",
  "uniffi",
 ]

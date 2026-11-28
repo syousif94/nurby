@@ -30,11 +30,34 @@ fn fail(msg: impl Into<String>) -> NurbyError {
     NurbyError::Failed { msg: msg.into() }
 }
 
-/// What a tool call returned: the text the model reads, and whether it is an error.
+/// A picture a tool returned (`screenshot`): its MIME type and base64 data, as MCP carries it.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ToolImage {
+    pub mime: String,
+    pub data: String,
+}
+
+/// What a tool call returned: the text the model reads, any pictures, and whether it is an error.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct ToolResult {
     pub text: String,
+    pub images: Vec<ToolImage>,
     pub is_error: bool,
+}
+
+/// Headless pictures (`screenshot`, `ui.render`) need a renderer the host installs; iOS has no
+/// GPU path in SolidCraft here, so this installs its CPU rasterizer once per process.
+fn install_renderer() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        solidcraft_engine::capture::install(std::sync::Arc::new(|scene, cam, w, h| {
+            if !(1..=4096).contains(&w) || !(1..=4096).contains(&h) {
+                return Err(format!("a picture is 1 to 4096 pixels a side, not {w} × {h}"));
+            }
+            let canvas = solidcraft_viewport::render(scene, cam, w as usize, h as usize);
+            Ok(solidcraft_engine::capture::Picture { rgba: canvas.rgba, renderer: "cpu" })
+        }));
+    });
 }
 
 /// One body's display triangles, in model millimetres. `positions` and `normals` are xyz
@@ -137,6 +160,7 @@ impl Studio {
     /// (the app's Documents folder) and SolidCraft's own scratch folders.
     #[uniffi::constructor]
     pub fn new(files_dir: String) -> Result<Self, NurbyError> {
+        install_renderer();
         let (tx, rx) = mpsc::channel::<Job>();
         let (ready_tx, ready_rx) = mpsc::channel::<Result<String, String>>();
         std::thread::Builder::new()
@@ -180,6 +204,7 @@ impl Studio {
             let r = w.rpc("tools/call", json!({"name": name, "arguments": args}))?;
             let is_error = r.get("isError").and_then(Value::as_bool).unwrap_or(false);
             let mut text = String::new();
+            let mut images = Vec::new();
             for c in r.get("content").and_then(Value::as_array).into_iter().flatten() {
                 match c.get("type").and_then(Value::as_str) {
                     Some("text") => {
@@ -188,11 +213,15 @@ impl Studio {
                         }
                         text.push_str(c.get("text").and_then(Value::as_str).unwrap_or_default());
                     }
+                    Some("image") => images.push(ToolImage {
+                        mime: c.get("mimeType").and_then(Value::as_str).unwrap_or("image/png").to_string(),
+                        data: c.get("data").and_then(Value::as_str).unwrap_or_default().to_string(),
+                    }),
                     Some(other) => text.push_str(&format!("\n[{other} content not shown]")),
                     None => {}
                 }
             }
-            Ok(ToolResult { text, is_error })
+            Ok(ToolResult { text, images, is_error })
         })?
     }
 
@@ -372,9 +401,52 @@ mod tests {
         tool(&s, "export", json!({"path": path.to_string_lossy()}));
         assert!(std::fs::read_to_string(&path).unwrap().contains("ISO-10303-21"));
 
+        // The agent can look at its work: a CPU-drawn PNG comes back as an image.
+        let shot = tool(&s, "screenshot", json!({"view": "iso", "width": 160, "height": 100}));
+        assert_eq!(shot.images.len(), 1, "{}", shot.text);
+        assert_eq!(shot.images[0].mime, "image/png");
+        assert!(shot.images[0].data.len() > 100);
+
         s.execute("edit.undo".into(), "{}".into()).unwrap();
         assert!(s.meshes().unwrap().is_empty());
         assert!(s.inspect_json().unwrap().contains("Plate"));
+    }
+}
+
+#[cfg(test)]
+mod primitives {
+    //! Boxes, cylinders and the other primitives the agent makes: what the drawer lists and edits.
+    use super::*;
+
+    #[test]
+    fn primitives_list_inspect_and_move() {
+        let dir = std::env::temp_dir().join("nurby-core-primitives");
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = Studio::new(dir.to_string_lossy().into()).unwrap();
+        for (c, p) in [
+            ("solid.box", json!({"length": 20, "width": 10, "height": 5, "name": "B"})),
+            ("solid.cylinder", json!({"radius": 4, "height": 12, "base": [40, 0, 0], "name": "C"})),
+            ("solid.sphere", json!({"radius": 5, "center": [0, 40, 0], "name": "S"})),
+            ("solid.cone", json!({"radius": 5, "height": 8, "base": [40, 40, 0], "name": "K"})),
+            ("solid.torus", json!({"major": 10, "minor": 2, "center": [80, 0, 0], "name": "T"})),
+        ] {
+            s.execute(c.into(), p.to_string()).unwrap_or_else(|e| panic!("{c}: {e}"));
+        }
+        let doc: Value = serde_json::from_str(&s.inspect_json().unwrap()).unwrap();
+        let types: Vec<&str> = doc["timeline"].as_array().unwrap().iter().filter_map(|f| f["type"].as_str()).collect();
+        assert_eq!(types, ["BoxFeature", "CylinderFeature", "SphereFeature", "ConeFeature", "TorusFeature"]);
+        // Each lists its sizes as inputs and its placement in the definition (what the primitive panel edits).
+        let inspect = |n: &str| -> Value { serde_json::from_str(&s.execute("timeline.inspect".into(), json!({"feature": n}).to_string()).unwrap()).unwrap() };
+        for (n, place, inputs) in [("B", "corner", 3), ("C", "base", 2), ("S", "center", 1), ("K", "base", 3), ("T", "center", 2)] {
+            let i = inspect(n);
+            assert!(i["definition"][place].is_array(), "{n}: {i}");
+            assert_eq!(i["inputs"].as_array().unwrap().len(), inputs, "{n}: {i}");
+        }
+        // Dragging moves a primitive by its placement field.
+        s.execute("timeline.edit".into(), json!({"feature": "C", "set": {"base": [50, 5, 0]}}).to_string()).unwrap();
+        assert_eq!(inspect("C")["definition"]["base"], json!([50.0, 5.0, 0.0]));
+        s.execute("timeline.edit".into(), json!({"feature": "B", "set": {"corner": [1, 2, 3]}}).to_string()).unwrap();
+        assert_eq!(inspect("B")["definition"]["corner"], json!([1.0, 2.0, 3.0]));
     }
 }
 

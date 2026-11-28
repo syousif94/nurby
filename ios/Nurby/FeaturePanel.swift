@@ -49,6 +49,14 @@ struct FeaturePanel: View {
     /// The step's name, edited in the title (empty for a new one = SolidCraft's default name).
     @State private var name = ""
     @FocusState private var naming: Bool
+    /// A primitive's placement point (x, y, z as numbers or expressions), and as it was stored.
+    @State private var place = ["0", "0", "0"]
+    @State private var originalPlace: [String]?
+    /// The bodies a primitive shows as (what dragging moves until the model is rebuilt).
+    @State private var shapeBodies: Set<String> = []
+    @State private var baseBodies: Set<String> = []
+    /// A finger is moving the shape: the view follows it; the model is rebuilt when it lets go.
+    @State private var draggingShape = false
 
     private var isEdit: Bool { editing != nil }
 
@@ -70,6 +78,8 @@ struct FeaturePanel: View {
                     HStack { ProgressView(); Text("Loading…").foregroundStyle(.secondary) }
                 } else if kind == .extrude {
                     extrudeForm
+                } else if kind.isPrimitive {
+                    primitiveForm
                 } else {
                     simpleForm
                 }
@@ -103,17 +113,40 @@ struct FeaturePanel: View {
             if kind == .extrude, let chosen, chosen != ext.profiles { ext.profiles = chosen }
         }
         .onChange(of: picking) { _, slot in design.regionPick?.tappable = slot == nil }
-        .onChange(of: design.revision) { selectSlotFaces(); focusNewFeature() }
-        .onChange(of: operation) { schedulePreview() }
-        .onChange(of: values) { schedulePreview() }
-        .onChange(of: value) { schedulePreview() }
-        .onChange(of: axis) { schedulePreview() }
+        .onChange(of: design.revision) { selectSlotFaces(); focusNewFeature(); updateMover() }
+        .modifier(previewTriggers)
         .onDisappear {
+            design.mover = nil
             previewTask?.cancel()
             design.regionPick = nil
             Task { await design.endPreview(); await design.focus(nil) }
         }
         .task { await load() }
+    }
+
+    /// The panel's values: any change previews again (a moving shape only once it is let go).
+    private var previewTriggers: PreviewTriggers {
+        PreviewTriggers(operation: operation, values: values, value: value, axis: axis, place: place) { placeMoved in
+            if !(placeMoved && draggingShape) { schedulePreview() }
+            if placeMoved { updateMover() }
+        }
+    }
+
+    private struct PreviewTriggers: ViewModifier {
+        let operation: DesignModel.Operation
+        let values: [String: String]
+        let value: String
+        let axis: String
+        let place: [String]
+        let changed: (_ placeMoved: Bool) -> Void
+        func body(content: Content) -> some View {
+            content
+                .onChange(of: operation) { changed(false) }
+                .onChange(of: values) { changed(false) }
+                .onChange(of: value) { changed(false) }
+                .onChange(of: axis) { changed(false) }
+                .onChange(of: place) { changed(true) }
+        }
     }
 
     /// The step's icon and name; the name is a field, so the step is renamed right here (on
@@ -208,8 +241,97 @@ struct FeaturePanel: View {
                 Text(faces == 0 ? "Tap the face(s) to remove (the open side)." : "Walls go inward. Tap more faces, or ✕ to remove one.")
                     .font(.footnote).foregroundStyle(faces == 0 ? Theme.conflict : .secondary)
             }
-        case .extrude:
+        case .extrude, .box, .cylinder, .sphere, .cone, .torus:
             EmptyView()
+        }
+    }
+
+    // MARK: Box, cylinder, sphere, cone, torus
+
+    /// A new primitive's sizes, as `solid.<kind>` takes them, with starting values.
+    private var newInputs: [DesignModel.Definition.Input] {
+        let sizes: [(String, String, String)]
+        switch kind {
+        case .box: sizes = [("length", "Length", "20"), ("width", "Width", "20"), ("height", "Height", "20")]
+        case .cylinder: sizes = [("radius", "Radius", "10"), ("height", "Height", "20")]
+        case .sphere: sizes = [("radius", "Radius", "10")]
+        case .cone: sizes = [("radius", "Radius", "10"), ("top_radius", "Top radius", "0"), ("height", "Height", "20")]
+        case .torus: sizes = [("major", "Major radius", "20"), ("minor", "Minor radius", "5")]
+        default: sizes = []
+        }
+        return sizes.map { .init(param: $0.0, label: $0.1, expression: $0.2, unit: "mm") }
+    }
+
+    private var primitiveInputs: [DesignModel.Definition.Input] { definition?.inputs ?? newInputs }
+
+    /// Which point places it: a box by its corner, a cylinder or cone by the centre of its base,
+    /// a sphere or torus by its centre.
+    private var placeKey: String {
+        switch kind { case .box: "corner"; case .cylinder, .cone: "base"; default: "center" }
+    }
+    private var placeLabel: String {
+        switch kind { case .box: "Corner"; case .cylinder, .cone: "Base centre"; default: "Centre" }
+    }
+
+    @ViewBuilder private var primitiveForm: some View {
+        ForEach(primitiveInputs) { input in
+            field(input.label, text: Binding(get: { values[input.param] ?? "" }, set: { values[input.param] = $0 }),
+                  placeholder: input.unit.isEmpty ? "value" : input.unit, invalid: invalid)
+        }
+        operationPicker
+        section(placeLabel)
+        HStack(spacing: 6) {
+            ForEach(0..<3, id: \.self) { i in
+                HStack(spacing: 4) {
+                    Text(["X", "Y", "Z"][i]).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    TextField("0", text: $place[i])
+                        .textFieldStyle(.roundedBorder).font(.body.monospaced())
+                        .keyboardType(.numbersAndPunctuation).autocorrectionDisabled().textInputAutocapitalization(.never)
+                        .onSubmit(apply)
+                }
+            }
+        }
+        Label("Drag the shape, or its blue handle, in the view to move it.", systemImage: "hand.draw")
+            .font(.footnote).foregroundStyle(.secondary)
+    }
+
+    /// The placement as the engine takes it: numbers, or expressions where they aren't numbers.
+    private var placeArg: [Any] {
+        place.map { v -> Any in
+            let t = v.trimmingCharacters(in: .whitespaces)
+            return Double(t) ?? (t.isEmpty ? 0 : t)
+        }
+    }
+
+    private var placePoint: SIMD3<Double>? {
+        let d = place.compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+        return d.count == 3 ? SIMD3(d[0], d[1], d[2]) : nil
+    }
+
+    private static func coordinate(_ v: Double) -> String {
+        let r = (v * 1000).rounded() / 1000
+        return r == r.rounded() ? String(Int(r)) : String(r)
+    }
+
+    /// `solid.<kind>` for a new primitive with the panel's values.
+    private var primitiveParams: [String: Any] {
+        var p: [String: Any] = ["operation": operation.rawValue, placeKey: placeArg]
+        for i in newInputs { p[i.param] = values[i.param] ?? i.expression }
+        return p
+    }
+
+    /// The view's drag handle follows the panel's placement; dragging writes it back.
+    private func updateMover() {
+        guard kind.isPrimitive, !draggingShape else { return }
+        if !isEdit {
+            let made = Set(design.meshes.map(\.name)).subtracting(baseBodies)
+            shapeBodies = made
+        }
+        guard let point = placePoint, ready else { design.mover = nil; return }
+        design.mover = Mover(point: point, bodies: shapeBodies) { p, ended in
+            draggingShape = !ended
+            place = [Self.coordinate(p.x), Self.coordinate(p.y), Self.coordinate(p.z)]
+            if ended { schedulePreview(now: true) }
         }
     }
 
@@ -431,12 +553,19 @@ struct FeaturePanel: View {
     private var roundsEdges: Bool { kind == .fillet || kind == .chamfer }
 
     private var fieldLabel: String {
-        switch kind { case .extrude: "Distance"; case .revolve: "Angle"; case .fillet: "Radius"; case .chamfer: "Distance"; case .shell: "Thickness" }
+        switch kind {
+        case .extrude: "Distance"; case .revolve: "Angle"; case .fillet: "Radius"; case .chamfer: "Distance"; case .shell: "Thickness"
+        case .box, .cylinder, .sphere, .cone, .torus: "Size"
+        }
     }
     private var faces: Int { design.selection.filter { $0.kind == .face }.count }
 
     private var ready: Bool {
         if kind == .extrude { return (!isEdit || definition != nil) && ext.missing == nil }
+        if kind.isPrimitive {
+            return (!isEdit || definition != nil) && primitiveInputs.allSatisfy { !Options.blank(values[$0.param] ?? "") }
+                && place.allSatisfy { !Options.blank($0) }
+        }
         if isEdit { return definition != nil && values.values.allSatisfy { !Options.blank($0) } }
         return !Options.blank(value)
     }
@@ -460,6 +589,14 @@ struct FeaturePanel: View {
             case .fillet: value = "2"
             case .chamfer: value = "1"
             case .shell: value = "2"
+            case .box, .cylinder, .sphere, .cone, .torus:
+                for i in newInputs { values[i.param] = i.expression }
+                operation = .new
+                // On the picked face, if there is one; else at the origin.
+                if let face = design.selection.first(where: { $0.kind == .face }) {
+                    place = [face.point.x, face.point.y, face.point.z].map { Self.coordinate(Double($0)) }
+                }
+                baseBodies = Set(design.meshes.map(\.name))
             }
             // A fillet or chamfer starts on the selected edges, held as points (the preview clears
             // the selection); a shell works on the selection, which a rebuilt preview would clear.
@@ -497,6 +634,14 @@ struct FeaturePanel: View {
             params = p
         }
         edgePoints = d.edges
+        if kind.isPrimitive {
+            let stored = (d.raw[placeKey] as? [Any] ?? []).map { v -> String in
+                if let n = v as? NSNumber { return Self.coordinate(n.doubleValue) }
+                return Self.string(v) ?? "0"
+            }
+            if stored.count == 3 { place = stored; originalPlace = stored }
+            shapeBodies = Set(d.raw["body_names"] as? [String] ?? [])
+        }
         definition = d
         await design.focus(editing)
         await design.beginPreview()
@@ -574,6 +719,9 @@ struct FeaturePanel: View {
         case .fillet, .chamfer:
             let (command, p) = roundCommand
             return { await design.previewCommand(command, p) }
+        case .box, .cylinder, .sphere, .cone, .torus:
+            let (command, p) = (kind.command, primitiveParams)
+            return { await design.previewCommand(command, p) }
         default: return nil
         }
     }
@@ -589,7 +737,8 @@ struct FeaturePanel: View {
             if let v = values[i.param], v != i.expression { out[i.param] = v }
         }
         var set: [String: Any] = [:]
-        if kind == .revolve, operation.stored != definition.operation { set["operation"] = operation.stored }
+        if kind == .revolve || kind.isPrimitive, operation.stored != definition.operation { set["operation"] = operation.stored }
+        if kind.isPrimitive, let originalPlace, place != originalPlace { set[placeKey] = placeArg }
         if kind == .fillet || kind == .chamfer {
             let pts = edgePoints
             if Set(pts.map { [$0.x, $0.y, $0.z] }) != Set(definition.edges.map { [$0.x, $0.y, $0.z] }) {
@@ -611,6 +760,7 @@ struct FeaturePanel: View {
         busy = true
         previewTask?.cancel()
         let round = roundCommand
+        let primitive = (kind.command, primitiveParams)
         let edit = editing.flatMap { f in definition.map { (f, editChanges($0)) } }
         var o = ext
         o.operation = operation
@@ -627,6 +777,7 @@ struct FeaturePanel: View {
                     case .revolve: ok = await design.revolve(angle: value, axis: axis, operation: operation)
                     case .fillet, .chamfer: ok = await design.run(round.0, round.1)
                     case .shell: ok = await design.shell(thickness: value)
+                    case .box, .cylinder, .sphere, .cone, .torus: ok = await design.run(primitive.0, primitive.1)
                     }
                 }
                 // Then the new name, on the edited step or the one just made.

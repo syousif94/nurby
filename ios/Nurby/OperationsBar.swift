@@ -1,19 +1,27 @@
 import SwiftUI
 
 /// The modelling operations a feature panel edits directly.
-enum FeatureKind: String, Identifiable {
+enum FeatureKind: String, Identifiable, CaseIterable {
     case extrude = "Extrude", revolve = "Revolve", fillet = "Fillet", chamfer = "Chamfer", shell = "Shell"
+    case box = "Box", cylinder = "Cylinder", sphere = "Sphere", cone = "Cone", torus = "Torus"
     var id: String { rawValue }
+
+    /// The primitive solids (`solid.box` …): sized by their inputs, placed by a point, and dragged in the view.
+    static let primitives: [FeatureKind] = [.box, .cylinder, .sphere, .cone, .torus]
+    var isPrimitive: Bool { Self.primitives.contains(self) }
+    var command: String { "solid." + rawValue.lowercased() }
+    var symbol: String { DrawerView.symbol(for: rawValue) }
 }
 
-/// Icons-only glass capsule of CAD operations. Sketch and the common features run directly
-/// (a feature opens a small panel); the rest start a request to the agent. Pressing shows the
-/// operation's name.
+/// Icons-only glass capsule of CAD operations. Sketch, shapes and the common features run directly
+/// (a feature opens a small panel; sketch and shapes ask what first); the rest start a request to
+/// the agent. Touching a tool shows its icon and name above it; slide across to read the others.
 struct OperationsBar: View {
-    enum Action { case sketch, feature(FeatureKind), agent(String) }
+    enum Action { case sketch, shape, feature(FeatureKind), agent(String) }
     struct Op: Identifiable { let id: String; let symbol: String; let action: Action }
     static let ops: [Op] = [
         .init(id: "New sketch", symbol: "square.and.pencil", action: .sketch),
+        .init(id: "Add shape", symbol: "cylinder", action: .shape),
         .init(id: "Extrude", symbol: "cube", action: .feature(.extrude)),
         .init(id: "Revolve", symbol: "arrow.triangle.2.circlepath", action: .feature(.revolve)),
         .init(id: "Hole", symbol: "circle.circle", action: .agent("Add holes: ")),
@@ -28,45 +36,39 @@ struct OperationsBar: View {
     var feature: (FeatureKind) -> Void
     var agent: (String) -> Void
     @State private var scrub = ToolScrub()
+    @State private var choosingPlane = false
+    @State private var choosingShape = false
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 2) {
-                ForEach(Self.ops) { op in
-                    switch op.action {
-                    case .sketch:
-                        Menu {
-                            if let face = design.selection.first(where: { $0.kind == .face }) {
-                                Button("On selected face", systemImage: "square.dashed.inset.filled") { Task { await design.beginSketch(on: face) } }
-                                Divider()
-                            }
-                            Button("Top (XY)") { Task { await design.beginSketch(plane: "XY") } }
-                            Button("Front (XZ)") { Task { await design.beginSketch(plane: "XZ") } }
-                            Button("Right (YZ)") { Task { await design.beginSketch(plane: "YZ") } }
-                        } label: { icon(op) }
-                        .accessibilityLabel(op.id)
-                        .scrubItem(op.id, name: op.id, in: scrub, usable: false)
-                    case .feature, .agent:
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 2) {
+                    ForEach(Self.ops) { op in
                         Button { if !scrub.blocksTaps { run(op) } } label: { icon(op) }
                             .buttonStyle(OpButtonStyle(name: op.id)).accessibilityLabel(op.id)
-                            .scrubItem(op.id, name: op.id, in: scrub)
+                            .scrubItem(op.id, name: op.id, symbol: op.symbol, in: scrub)
+                            .id(op.id)
+                            .popover(isPresented: op.id == "New sketch" ? $choosingPlane : op.id == "Add shape" ? $choosingShape : .constant(false)) {
+                                if op.id == "New sketch" { planeChooser } else { shapeChooser }
+                            }
                     }
                 }
+                .padding(.horizontal, 8)
             }
-            .padding(.horizontal, 8)
+            .onAppear { scrub.reveal = { id, anchor in withAnimation(.snappy(duration: 0.2)) { proxy.scrollTo(id, anchor: anchor) } } }
         }
         .tint(.primary)
         .scrollDisabled(scrub.scrubbing)
         .scrollClipDisabled()
         .frame(maxWidth: CGFloat(Self.ops.count) * 44 + 16)
         .frame(height: 56)
-        // Clip the icons to the capsule, but leave room above it for a pressed button's name.
+        // Clip the icons to the capsule, but leave room above it for the pressed tool's preview.
         .mask {
             VStack(spacing: 0) {
-                Rectangle().frame(height: 60)
+                Rectangle().frame(height: 120)
                 Capsule()
             }
-            .padding(.top, -60)
+            .padding(.top, -120)
         }
         .glassEffect(in: .capsule)
         .toolScrubber(scrub) { id in if let op = Self.ops.first(where: { $0.id == id }) { run(op) } }
@@ -76,12 +78,61 @@ struct OperationsBar: View {
         switch op.action {
         case .feature(let k): feature(k)
         case .agent(let prompt): agent(prompt)
-        case .sketch: break
+        case .sketch: choosingPlane = true
+        case .shape: choosingShape = true
+        }
+    }
+
+    /// Where a new sketch goes: the selected face, or a base plane.
+    private var planeChooser: some View {
+        ChooserList {
+            if let face = design.selection.first(where: { $0.kind == .face }) {
+                ChooserRow("On selected face", symbol: "square.dashed.inset.filled") { choosingPlane = false; Task { await design.beginSketch(on: face) } }
+            }
+            ChooserRow("Top (XY)", symbol: "square.bottomhalf.filled") { choosingPlane = false; Task { await design.beginSketch(plane: "XY") } }
+            ChooserRow("Front (XZ)", symbol: "square.lefthalf.filled") { choosingPlane = false; Task { await design.beginSketch(plane: "XZ") } }
+            ChooserRow("Right (YZ)", symbol: "square.righthalf.filled") { choosingPlane = false; Task { await design.beginSketch(plane: "YZ") } }
+        }
+    }
+
+    /// The primitive solids; each opens its panel, where it is sized and dragged into place.
+    private var shapeChooser: some View {
+        ChooserList {
+            ForEach(FeatureKind.primitives) { k in
+                ChooserRow(k.rawValue, symbol: k.symbol) { choosingShape = false; feature(k) }
+            }
         }
     }
 
     private func icon(_ op: Op) -> some View {
         Image(systemName: op.symbol).font(.system(size: 19)).frame(width: 42, height: 44).contentShape(.rect)
+    }
+}
+
+/// A short list of choices in a popover (kept a popover on iPhone too).
+struct ChooserList<Content: View>: View {
+    @ViewBuilder var content: Content
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) { content }
+            .padding(8)
+            .frame(minWidth: 220)
+            .presentationCompactAdaptation(.popover)
+    }
+}
+
+struct ChooserRow: View {
+    let title: String
+    let symbol: String
+    let action: () -> Void
+    init(_ title: String, symbol: String, action: @escaping () -> Void) { self.title = title; self.symbol = symbol; self.action = action }
+    var body: some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol).font(.body)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12).frame(height: 44)
+                .contentShape(.rect)
+        }
+        .tint(.primary)
     }
 }
 
@@ -123,38 +174,59 @@ struct OpButtonStyle: ButtonStyle {
 // MARK: Scrubbing a bar
 
 extension EnvironmentValues {
-    /// A finger is held on a tool bar and slides across it (`toolScrubber`).
+    /// A finger is on a tool bar (`toolScrubber`): the bar shows the tool under it itself.
     @Entry var toolScrubbing = false
 }
 
-/// Hold on a tool bar to see the name of the tool under the finger, slide across to read the
-/// others (a tick as each one comes under the finger), lift to use the one you're on. Each tool
-/// reports where it is with `scrubItem`; the bar runs it with `perform(id)`.
+/// Touch a tool bar to see the icon and name of the tool under the finger right above it, slide
+/// across to read the others (a tick as each one comes under the finger; a bar that scrolls follows
+/// the finger at its ends), lift to use the one you're on. Lifting off the bar, or moving up or
+/// down (the dock's resize), uses nothing. Each tool reports where it is with `scrubItem`; the bar
+/// runs it with `perform(id)`.
 @MainActor @Observable
 final class ToolScrub {
-    struct Item { let name: String; let frame: CGRect; let usable: Bool }
+    struct Item { let name: String; let symbol: String?; let frame: CGRect; let usable: Bool }
     var items: [String: Item] = [:]
-    /// The tool under the held finger.
+    /// The tool under the finger.
     var active: String?
     var scrubbing = false
-    /// The bar's buttons check this: lifting a held finger runs the tool once, through the bar.
+    /// The bar's frame (global), set by the scrubber.
+    var bar: CGRect = .zero
+    /// Scroll a tool into view (a bar in a scroll view sets this).
+    @ObservationIgnored var reveal: ((String, UnitPoint) -> Void)?
+    /// The bar's buttons check this: lifting the finger runs the tool once, through the bar.
     var blocksTaps: Bool { scrubbing }
 
+    /// The tool under `p`: nearest along the bar among those showing, so the gaps between tools and
+    /// a finger just above the bar still count.
     func item(at p: CGPoint) -> String? {
-        // Nearest along the bar, so the gaps between tools and a finger off the edge still count.
-        items.filter { $0.value.frame.insetBy(dx: -6, dy: -40).contains(p) }
+        guard p.x >= bar.minX - 4, p.x <= bar.maxX + 4, p.y >= bar.minY - 50, p.y <= bar.maxY + 30 else { return nil }
+        return items.filter { $0.value.frame.midX >= bar.minX && $0.value.frame.midX <= bar.maxX }
             .min { abs($0.value.frame.midX - p.x) < abs($1.value.frame.midX - p.x) }?.key
+    }
+
+    /// At either end of a bar that scrolls, the next tool past that end.
+    func hidden(beyond p: CGPoint) -> (String, UnitPoint)? {
+        if p.x > bar.maxX - 30 {
+            return items.filter { $0.value.frame.midX > bar.maxX }.min { $0.value.frame.minX < $1.value.frame.minX }.map { ($0.key, .trailing) }
+        }
+        if p.x < bar.minX + 30 {
+            return items.filter { $0.value.frame.midX < bar.minX }.max { $0.value.frame.maxX < $1.value.frame.maxX }.map { ($0.key, .leading) }
+        }
+        return nil
     }
 }
 
 extension View {
-    /// A tool in a scrubbable bar. `usable: false` only names it (a menu, which can't be
-    /// opened by lifting the finger).
-    func scrubItem(_ id: String, name: String, in scrub: ToolScrub, usable: Bool = true) -> some View {
-        onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { scrub.items[id] = .init(name: name, frame: $0, usable: usable) }
+    /// A tool in a scrubbable bar. `usable: false` only names it (a menu, which lifting the finger
+    /// can't open, or a tool that can't run now).
+    func scrubItem(_ id: String, name: String, symbol: String? = nil, in scrub: ToolScrub, usable: Bool = true) -> some View {
+        onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { scrub.items[id] = .init(name: name, symbol: symbol, frame: $0, usable: usable) }
+            .onChange(of: name) { _, n in if let i = scrub.items[id] { scrub.items[id] = .init(name: n, symbol: symbol, frame: i.frame, usable: usable) } }
+            .onChange(of: usable) { _, u in if let i = scrub.items[id] { scrub.items[id] = .init(name: name, symbol: symbol, frame: i.frame, usable: u) } }
     }
 
-    /// Hold anywhere on the bar to scrub it (see `ToolScrub`).
+    /// Touch anywhere on the bar to scrub it (see `ToolScrub`).
     func toolScrubber(_ scrub: ToolScrub, perform: @escaping (String) -> Void) -> some View {
         modifier(ToolScrubber(scrub: scrub, perform: perform))
     }
@@ -163,45 +235,83 @@ extension View {
 private struct ToolScrubber: ViewModifier {
     let scrub: ToolScrub
     let perform: (String) -> Void
-    @State private var bar: CGRect = .zero
+    /// Down on the bar; resets by itself if the touch is taken away (the system ends it without `onEnded`).
+    @GestureState private var down = false
+    /// Up/down movement: the dock is being resized, so nothing runs.
+    @State private var cancelled = false
+    @State private var lastReveal: String?
 
     func body(content: Content) -> some View {
         content
             .environment(\.toolScrubbing, scrub.scrubbing)
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { bar = $0 }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { scrub.bar = $0 }
             .simultaneousGesture(
-                LongPressGesture(minimumDuration: 0.35)
-                    .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .global))
-                    .onChanged { value in
-                        guard case .second(true, let drag) = value else { return }
+                DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                    .updating($down) { _, state, _ in state = true }
+                    .onChanged { v in
                         if !scrub.scrubbing {
                             scrub.scrubbing = true
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            cancelled = false
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.6)
                         }
-                        guard let drag else { return }
-                        let id = scrub.item(at: drag.location)
-                        if id != scrub.active, id != nil { UISelectionFeedbackGenerator().selectionChanged() }
+                        if cancelled { return }
+                        let t = v.translation
+                        if abs(t.height) > 28 && abs(t.height) > abs(t.width) {
+                            cancelled = true
+                            scrub.active = nil
+                            return
+                        }
+                        let id = scrub.item(at: v.location)
+                        if id != scrub.active, id != nil, scrub.active != nil { UISelectionFeedbackGenerator().selectionChanged() }
                         scrub.active = id
+                        if let (next, anchor) = scrub.hidden(beyond: v.location), next != lastReveal {
+                            lastReveal = next
+                            scrub.reveal?(next, anchor)
+                        }
                     }
                     .onEnded { _ in
-                        if let id = scrub.active, scrub.items[id]?.usable == true { perform(id) }
-                        scrub.active = nil
-                        // Still "scrubbing" for a moment, so the button the finger lifted from
-                        // doesn't run its tool a second time.
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { scrub.scrubbing = false }
+                        if !cancelled, let id = scrub.active, scrub.items[id]?.usable == true { perform(id) }
+                        finish()
                     }
             )
+            .onChange(of: down) { _, d in if !d && scrub.scrubbing { finish() } }
             .overlay(alignment: .topLeading) {
                 if let id = scrub.active, let item = scrub.items[id] {
-                    Text(item.name).font(.footnote.weight(.semibold))
-                        .padding(.horizontal, 12).padding(.vertical, 6)
-                        .glassEffect(in: .capsule)
-                        .fixedSize()
-                        .frame(width: 0, height: 0)   // centred on the point below
-                        .offset(x: item.frame.midX - bar.minX, y: -22)
+                    ToolPreview(item: item)
+                        .frame(width: 0, height: 0, alignment: .bottom)   // its bottom centre on the point below
+                        .offset(x: item.frame.midX - scrub.bar.minX, y: -6)
                         .allowsHitTesting(false)
-                        .animation(.snappy(duration: 0.15), value: id)
+                        .transition(.scale(scale: 0.6, anchor: .bottom).combined(with: .opacity))
+                        .animation(.snappy(duration: 0.12), value: id)
                 }
             }
+            .animation(.snappy(duration: 0.15), value: scrub.active == nil)
+    }
+
+    private func finish() {
+        scrub.active = nil
+        lastReveal = nil
+        // Still "scrubbing" for a moment, so the button the finger lifted from doesn't run its
+        // tool a second time.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { scrub.scrubbing = false }
+    }
+}
+
+/// The pressed tool, enlarged above the bar: its icon over its name.
+private struct ToolPreview: View {
+    let item: ToolScrub.Item
+    var body: some View {
+        VStack(spacing: 4) {
+            if let symbol = item.symbol {
+                Image(systemName: symbol).font(.system(size: 26, weight: .medium))
+                    .frame(height: 32)
+            }
+            Text(item.name).font(.footnote.weight(.semibold)).multilineTextAlignment(.center)
+        }
+        .foregroundStyle(item.usable ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .frame(minWidth: 64)
+        .glassEffect(in: .rect(cornerRadius: 18))
+        .fixedSize()
     }
 }
