@@ -225,7 +225,10 @@ struct StudioView: View {
             selectionOverlay
 
             if docked {
-                dock
+                // The whole dock ignores the side insets: on the closed iPhone Duo the camera's
+                // strip down the right is a safe-area inset even upright, and a scroll view inside
+                // a safe-area-bound parent can't reach past it (it would clip and centre short).
+                dock.ignoresSafeArea(.container, edges: .horizontal)
             } else {
                 HStack(spacing: 0) {
                     Spacer(minLength: 0)
@@ -544,8 +547,7 @@ struct StudioView: View {
             // past a scroll view's sides doesn't follow the studio's slide in and out (it stays
             // put over the start page until the slide ends).
             .clipShape(SidesClip())
-            .padding(.horizontal, -margin)   // run to the screen edges…
-            .ignoresSafeArea(.container, edges: .horizontal)   // …past the camera's strip too
+            .padding(.horizontal, -margin)   // run to the screen edges (the dock ignores the side insets)
             .animation(.spring(duration: 0.35), value: editing)
             .onAppear {
                 // Open on the editor, centred. The position must change after the first layout
