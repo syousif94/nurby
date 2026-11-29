@@ -111,6 +111,7 @@ struct FeaturePanel: View {
         }
         .onChange(of: picking) { _, slot in design.regionPick?.tappable = slot == nil }
         .onChange(of: design.revision) { selectSlotFaces(); focusNewFeature(); updateMover() }
+        .onChange(of: design.evaluations) { updateMover() }
         .modifier(previewTriggers)
         .onDisappear {
             design.mover = nil
@@ -153,20 +154,16 @@ struct FeaturePanel: View {
         HStack(spacing: 8) {
             Image(systemName: DrawerView.symbol(for: kind.rawValue))
                 .font(.title3.weight(.semibold)).frame(width: 28)
+            // The step's name, in a field like the others (tap to rename).
             TextField(kind.rawValue, text: $name)
                 .font(.title3.weight(.semibold))
                 .textInputAutocapitalization(.sentences).autocorrectionDisabled()
                 .submitLabel(.done)
                 .focused($naming)
-                .fixedSize(horizontal: !naming, vertical: false)
+                .panelField(height: 42)
                 .accessibilityLabel("Name")
-            if !naming {
-                Image(systemName: "pencil").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-                    .onTapGesture { naming = true }
-                    .accessibilityHidden(true)
-                Spacer(minLength: 0)
-            }
         }
+        .padding(.top, 12)
     }
 
     /// The name to give the step, if the title was changed.
@@ -280,12 +277,17 @@ struct FeaturePanel: View {
         section(placeLabel)
         HStack(spacing: 6) {
             ForEach(0..<3, id: \.self) { i in
-                HStack(spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
                     Text(["X", "Y", "Z"][i]).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                    TextField("0", text: $place[i])
-                        .textFieldStyle(.roundedBorder).font(.body.monospaced())
-                        .keyboardType(.numbersAndPunctuation).autocorrectionDisabled().textInputAutocapitalization(.never)
-                        .onSubmit(apply)
+                    VStack(alignment: .leading, spacing: 2) {
+                        TextField("0", text: $place[i])
+                            .font(.body.monospaced())
+                            .keyboardType(.numbersAndPunctuation).autocorrectionDisabled().textInputAutocapitalization(.never)
+                            .onSubmit(apply)
+                            .panelField()
+                        // Too narrow for the value inside: it goes underneath.
+                        ExpressionValue(design: design, text: place[i]).padding(.leading, 4)
+                    }
                 }
             }
         }
@@ -302,7 +304,7 @@ struct FeaturePanel: View {
     }
 
     private var placePoint: SIMD3<Double>? {
-        let d = place.compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+        let d = place.compactMap { design.value(of: $0) }
         return d.count == 3 ? SIMD3(d[0], d[1], d[2]) : nil
     }
 
@@ -336,7 +338,7 @@ struct FeaturePanel: View {
         let keys = newInputs.map(\.param)
         var sizes: [String: Double] = [:]
         for (n, i) in primitiveInputs.enumerated() {
-            guard let v = Self.millimetres(values[i.param] ?? i.expression, design.parameters) else { return nil }
+            guard let v = design.value(of: values[i.param] ?? i.expression) else { return nil }
             let label = i.label.lowercased()
             let key = keys.contains(i.param) ? i.param
                 : label.contains("top") ? "top_radius" : label.contains("major") ? "major" : label.contains("minor") ? "minor"
@@ -346,13 +348,7 @@ struct FeaturePanel: View {
         return Mover.Shape(kind: kind.rawValue.lowercased(), sizes: sizes, cut: operation == .cut)
     }
 
-    /// A size field as mm: a plain number (with an optional mm), or a parameter's name.
-    static func millimetres(_ text: String, _ parameters: [DesignModel.Parameter]) -> Double? {
-        var t = text.trimmingCharacters(in: .whitespaces)
-        if let p = parameters.first(where: { $0.name == t }) { t = p.value }
-        if t.hasSuffix("mm") { t = String(t.dropLast(2)).trimmingCharacters(in: .whitespaces) }
-        return Double(t)
-    }
+
 
     // MARK: Extrude
 
@@ -544,18 +540,24 @@ struct FeaturePanel: View {
     }
 
     private func field(_ label: String, text: Binding<String>, placeholder: String = "mm or expression", invalid: Bool = false) -> some View {
-        HStack {
+        let angle = placeholder.contains("deg")
+        return HStack {
             Text(label).font(.subheadline).foregroundStyle(invalid ? Theme.conflict : .secondary)
-            TextField(placeholder, text: text)
-                .textFieldStyle(.roundedBorder).font(.body.monospaced())
-                .foregroundStyle(invalid ? Theme.conflict : .primary)
-                .overlay {
-                    if invalid {
-                        RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.conflict, lineWidth: 1.5)
-                    }
+            HStack(spacing: 6) {
+                TextField(placeholder, text: text)
+                    .font(.body.monospaced())
+                    .foregroundStyle(invalid ? Theme.conflict : .primary)
+                    .keyboardType(.numbersAndPunctuation).autocorrectionDisabled().textInputAutocapitalization(.never)
+                    .onSubmit(apply)
+                // What an expression comes to, e.g. `bl+2*clr` → = 62 mm.
+                ExpressionValue(design: design, text: text.wrappedValue, kind: angle ? "angle" : "length")
+            }
+            .panelField()
+            .overlay {
+                if invalid {
+                    RoundedRectangle(cornerRadius: PanelField.radius, style: .continuous).strokeBorder(Theme.conflict, lineWidth: 1.5)
                 }
-                .keyboardType(.numbersAndPunctuation).autocorrectionDisabled().textInputAutocapitalization(.never)
-                .onSubmit(apply)
+            }
         }
         .animation(.easeOut(duration: 0.15), value: invalid)
     }
@@ -966,5 +968,57 @@ private struct StoredEdgeRow: View {
         .padding(.leading, 8).padding(.trailing, remove == nil ? 8 : 0)
         .frame(minHeight: 34)
         .background(Theme.selection(.edge).opacity(0.1), in: .rect(cornerRadius: Theme.rowRadius, style: .continuous))
+    }
+}
+
+
+/// The rounded input box the panels use: semi-transparent black on dark glass, white on light.
+struct PanelField: ViewModifier {
+    static let radius: CGFloat = 10
+    var height: CGFloat = 36
+    @Environment(\.colorScheme) private var scheme
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, 10)
+            .frame(minHeight: height)
+            .background(scheme == .dark ? Color.black.opacity(0.28) : Color.white.opacity(0.8),
+                        in: .rect(cornerRadius: Self.radius, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Self.radius, style: .continuous).strokeBorder(.primary.opacity(0.08)))
+    }
+}
+
+extension View {
+    func panelField(height: CGFloat = 36) -> some View { modifier(PanelField(height: height)) }
+}
+
+/// What a field's expression comes to (`= 62 mm`), shown only when it isn't a plain number.
+struct ExpressionValue: View {
+    let design: DesignModel
+    let text: String
+    var kind = "length"
+    @State private var value: Double?
+
+    private var isExpression: Bool {
+        let t = text.trimmingCharacters(in: .whitespaces)
+        return !t.isEmpty && Double(t) == nil
+    }
+
+    var body: some View {
+        // Always a view (an empty Text when there's nothing to show), so the task runs.
+        let shown = isExpression ? value : nil
+        Text(shown.map { "= \(Self.format($0)) \(kind == "angle" ? "°" : "mm")" } ?? "")
+            .font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+            .fixedSize()
+            .task(id: "\(text)|\(design.parametersVersion)") {
+            guard isExpression else { value = nil; return }
+            try? await Task.sleep(for: .milliseconds(200))   // while typing, only the last one
+            guard !Task.isCancelled else { return }
+            value = await design.evaluate(text, kind: kind)
+        }
+    }
+
+    static func format(_ v: Double) -> String {
+        let r = (v * 100).rounded() / 100
+        return r == r.rounded() ? String(Int(r)) : String(r)
     }
 }

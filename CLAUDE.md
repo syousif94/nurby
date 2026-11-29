@@ -161,6 +161,10 @@ torus; `FeatureKind.primitives`) are timeline features like any other: the drawe
 (on the picked face, else the origin) with live preview. While a primitive panel is open, `DesignModel.mover` puts a blue handle at
 its placement point in the view. The model leaves the primitive out while its panel is open (a new one isn't run; an edited one is `timeline.suppress`ed in the preview) and the view draws it see-through from the panel's values instead (`Mover.shape` → `ViewportView.ghostNode`, blue, red for a cut; sizes that are a parameter's name use its value); ✓ applies it once. A one-finger drag starting on the shape or handle moves it over the ground (square to the view when
 seen from the side) and the see-through shape follows the finger.
+Panel inputs use `PanelField` (`.panelField()`: continuous rounded box, semi-transparent black on dark, white on light); the step's
+name is one too (no pencil). A field holding an expression shows what it comes to inside it (`ExpressionValue`, `= 62 mm`, from
+SolidCraft's `expr.evaluate` via `DesignModel.evaluate`, cached in `evaluations` and cleared when the parameters change); the
+primitive ghost uses the same values, so sizes and placements written as expressions draw too.
 Keyboard: while one covers the screen (`keyboardWillChangeFrame`, measured against the screen, so a hardware keyboard's bar or a
 stale one after rotating doesn't count) a Done strip sits over it (`StudioView.keyboardDone`, `safeAreaInset`, light blur).
 Not yet: arcs in the touch sketcher,

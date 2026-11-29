@@ -52,7 +52,13 @@ final class DesignModel {
     let studio: Studio
     private(set) var meshes: [BodyMesh] = []
     private(set) var features: [Feature] = []
-    private(set) var parameters: [Parameter] = []
+    private(set) var parameters: [Parameter] = [] {
+        didSet { if parameters != oldValue { evaluations = [:]; parametersVersion += 1 } }
+    }
+    /// Values of expressions typed into panels (`kind|expression` → mm, or degrees for angles),
+    /// from `expr.evaluate`; cleared when the parameters change.
+    private(set) var evaluations: [String: Double] = [:]
+    private(set) var parametersVersion = 0
     private(set) var revision = 0
     /// The design's file, once it has one (every design with features is saved as it changes).
     private(set) var path: String?
@@ -231,6 +237,24 @@ final class DesignModel {
     }
 
     /// Run a read-only command and return its JSON result.
+    /// An expression's value (`kind`: length → mm, angle → degrees), or nil if it doesn't evaluate.
+    func evaluate(_ expression: String, kind: String = "length") async -> Double? {
+        let t = expression.trimmingCharacters(in: .whitespaces)
+        guard !t.isEmpty else { return nil }
+        let key = "\(kind)|\(t)"
+        if let v = evaluations[key] { return v }
+        guard let r = await query("expr.evaluate", ["expression": t, "kind": kind]), r["ok"] as? Bool != false else { return nil }
+        let v = ((kind == "angle" ? r["display_value"] : r["value"]) as? NSNumber)?.doubleValue
+        if let v { evaluations[key] = v }
+        return v
+    }
+
+    /// A cached value from `evaluate`, or the text itself when it is a plain number.
+    func value(of expression: String, kind: String = "length") -> Double? {
+        let t = expression.trimmingCharacters(in: .whitespaces)
+        return Double(t) ?? evaluations["\(kind)|\(t)"]
+    }
+
     func query(_ command: String, _ params: [String: Any] = [:]) async -> [String: Any]? {
         let studio = studio
         let json = String(data: (try? JSONSerialization.data(withJSONObject: params)) ?? Data("{}".utf8), encoding: .utf8) ?? "{}"
