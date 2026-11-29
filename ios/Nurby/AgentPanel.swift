@@ -57,6 +57,10 @@ struct AgentPanel<Footer: View>: View {
                         .frame(maxWidth: .infinity, minHeight: 0, alignment: .leading)
                     }
                     .defaultScrollAnchor(.bottom)
+                    // A tap on the messages puts the keyboard away (taps on rows still work).
+                    .simultaneousGesture(TapGesture().onEnded {
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                    })
                     .onChange(of: agent.entries.count) {
                         withAnimation { proxy.scrollTo(agent.busy && agent.entries.last?.live != true ? AnyHashable("busy") : AnyHashable(agent.entries.last?.id), anchor: .bottom) }
                     }
