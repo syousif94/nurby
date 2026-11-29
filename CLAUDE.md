@@ -159,8 +159,8 @@ the Claude API asks for `thinking: {type: "adaptive", display: "summarized"}` wh
 torus; `FeatureKind.primitives`) are timeline features like any other: the drawer lists them, tapping opens their panel (sizes as
 `dN` inputs, operation, placement point `corner` / `base` / `center` via `timeline.edit`), and "Add shape" in the bar makes a new one
 (on the picked face, else the origin) with live preview. While a primitive panel is open, `DesignModel.mover` puts a blue handle at
-its placement point in the view; the shape's bodies render see-through (40%, edges solid; `Coordinator.ghosted`); a one-finger drag starting on the shape or handle moves it over the ground (square to the view when
-seen from the side), the body nodes follow the finger and the model is rebuilt on release.
+its placement point in the view. The model leaves the primitive out while its panel is open (a new one isn't run; an edited one is `timeline.suppress`ed in the preview) and the view draws it see-through from the panel's values instead (`Mover.shape` → `ViewportView.ghostNode`, blue, red for a cut; sizes that are a parameter's name use its value); ✓ applies it once. A one-finger drag starting on the shape or handle moves it over the ground (square to the view when
+seen from the side) and the see-through shape follows the finger.
 Keyboard: while one covers the screen (`keyboardWillChangeFrame`, measured against the screen, so a hardware keyboard's bar or a
 stale one after rotating doesn't count) a Done strip sits over it (`StudioView.keyboardDone`, `safeAreaInset`, light blur).
 Not yet: arcs in the touch sketcher,

@@ -52,9 +52,6 @@ struct FeaturePanel: View {
     /// A primitive's placement point (x, y, z as numbers or expressions), and as it was stored.
     @State private var place = ["0", "0", "0"]
     @State private var originalPlace: [String]?
-    /// The bodies a primitive shows as (what dragging moves until the model is rebuilt).
-    @State private var shapeBodies: Set<String> = []
-    @State private var baseBodies: Set<String> = []
     /// A finger is moving the shape: the view follows it; the model is rebuilt when it lets go.
     @State private var draggingShape = false
 
@@ -64,7 +61,7 @@ struct FeaturePanel: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 title
-                if (isEdit || roundsEdges) && !design.affected.isEmpty {
+                if (isEdit || roundsEdges) && !kind.isPrimitive && !design.affected.isEmpty {
                     Label("Faces this \(kind.rawValue.lowercased()) makes are tinted blue.", systemImage: "circle.fill")
                         .font(.footnote).foregroundStyle(.secondary)
                         .labelStyle(TintedDotLabel())
@@ -127,8 +124,9 @@ struct FeaturePanel: View {
     /// The panel's values: any change previews again (a moving shape only once it is let go).
     private var previewTriggers: PreviewTriggers {
         PreviewTriggers(operation: operation, values: values, value: value, axis: axis, place: place) { placeMoved in
+            // A primitive previews as a see-through shape drawn from the values, not in the model.
+            if kind.isPrimitive { updateMover(); return }
             if !(placeMoved && draggingShape) { schedulePreview() }
-            if placeMoved { updateMover() }
         }
     }
 
@@ -320,19 +318,40 @@ struct FeaturePanel: View {
         return p
     }
 
-    /// The view's drag handle follows the panel's placement; dragging writes it back.
+    /// The view shows the primitive see-through at its placement, with a drag handle; dragging
+    /// writes the placement back.
     private func updateMover() {
         guard kind.isPrimitive, !draggingShape else { return }
-        if !isEdit {
-            let made = Set(design.meshes.map(\.name)).subtracting(baseBodies)
-            shapeBodies = made
-        }
-        guard let point = placePoint, ready else { design.mover = nil; return }
-        design.mover = Mover(point: point, bodies: shapeBodies) { p, ended in
+        guard let point = placePoint, let shape = ghostShape else { design.mover = nil; return }
+        design.mover = Mover(point: point, shape: shape) { p, ended in
             draggingShape = !ended
             place = [Self.coordinate(p.x), Self.coordinate(p.y), Self.coordinate(p.z)]
-            if ended { schedulePreview(now: true) }
         }
+    }
+
+    /// The primitive's sizes in mm (numbers, or a parameter's value), or nil while one isn't.
+    private var ghostShape: Mover.Shape? {
+        // An edit's inputs are `dN` parameters: name each size by its label (or, failing that,
+        // by its place in the order a new one lists them).
+        let keys = newInputs.map(\.param)
+        var sizes: [String: Double] = [:]
+        for (n, i) in primitiveInputs.enumerated() {
+            guard let v = Self.millimetres(values[i.param] ?? i.expression, design.parameters) else { return nil }
+            let label = i.label.lowercased()
+            let key = keys.contains(i.param) ? i.param
+                : label.contains("top") ? "top_radius" : label.contains("major") ? "major" : label.contains("minor") ? "minor"
+                : ["length", "width", "height", "radius"].first { label.contains($0) } ?? (n < keys.count ? keys[n] : i.param)
+            sizes[key] = v
+        }
+        return Mover.Shape(kind: kind.rawValue.lowercased(), sizes: sizes, cut: operation == .cut)
+    }
+
+    /// A size field as mm: a plain number (with an optional mm), or a parameter's name.
+    static func millimetres(_ text: String, _ parameters: [DesignModel.Parameter]) -> Double? {
+        var t = text.trimmingCharacters(in: .whitespaces)
+        if let p = parameters.first(where: { $0.name == t }) { t = p.value }
+        if t.hasSuffix("mm") { t = String(t.dropLast(2)).trimmingCharacters(in: .whitespaces) }
+        return Double(t)
     }
 
     // MARK: Extrude
@@ -596,7 +615,6 @@ struct FeaturePanel: View {
                 if let face = design.selection.first(where: { $0.kind == .face }) {
                     place = [face.point.x, face.point.y, face.point.z].map { Self.coordinate(Double($0)) }
                 }
-                baseBodies = Set(design.meshes.map(\.name))
             }
             // A fillet or chamfer starts on the selected edges, held as points (the preview clears
             // the selection); a shell works on the selection, which a rebuilt preview would clear.
@@ -640,12 +658,12 @@ struct FeaturePanel: View {
                 return Self.string(v) ?? "0"
             }
             if stored.count == 3 { place = stored; originalPlace = stored }
-            shapeBodies = Set(d.raw["body_names"] as? [String] ?? [])
         }
         definition = d
-        await design.focus(editing)
+        if !kind.isPrimitive { await design.focus(editing) }
         await design.beginPreview()
         selectSlotFaces()
+        if kind.isPrimitive { schedulePreview(now: true); updateMover() }
     }
 
     /// An extrude's to / from faces, selected in the view (again after each preview rebuild,
@@ -704,6 +722,13 @@ struct FeaturePanel: View {
     private func previewChange() -> (() async -> String?)? {
         guard ready, !needsPick else { return nil }
         let design = design
+        if kind.isPrimitive {
+            // The model leaves the shape out while its panel is open (an edited one is suppressed);
+            // the view draws it see-through instead.
+            guard let editing else { return nil }
+            let name = editing.name
+            return { await design.previewCommand("timeline.suppress", ["feature": name, "suppressed": true]) }
+        }
         if let editing, let definition {
             let (inputs, set) = editChanges(definition)
             if inputs.isEmpty && set.isEmpty { return nil }
