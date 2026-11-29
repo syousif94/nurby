@@ -89,6 +89,9 @@ struct DrawerView: View {
                         }
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
+                    // Clear of the panel's round corner (no back button before it) and of undo / redo.
+                    .padding(.leading, goHome == nil ? 12 : 0)
+                    .padding(.trailing, 8)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(.rect)
                 }

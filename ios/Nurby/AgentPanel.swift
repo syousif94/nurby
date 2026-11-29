@@ -74,9 +74,14 @@ struct AgentPanel<Footer: View>: View {
         .glassEffect(in: .rect(cornerRadius: Theme.panelRadius))
     }
 
-    /// Just the chat controls, right-aligned (no avatar or status line).
+    /// Just the chat controls: new chat (and the cost) on the left, history and settings on the right.
     private var header: some View {
         HStack(spacing: 10) {
+            if agent.hasKey {
+                Button(action: agent.newChat) { HeaderIcon(symbol: "square.and.pencil") }
+                    .accessibilityLabel("New chat")
+                    .disabled(agent.entries.isEmpty)
+            }
             if agent.total.promptTokens > 0 { chatCost }
             Spacer(minLength: 4)
             if agent.hasKey {
@@ -87,9 +92,6 @@ struct AgentPanel<Footer: View>: View {
                     }
                 } label: { HeaderIcon(symbol: "clock.arrow.circlepath") }
                 .accessibilityLabel("Chat history")
-                Button(action: agent.newChat) { HeaderIcon(symbol: "square.and.pencil") }
-                    .accessibilityLabel("New chat")
-                    .disabled(agent.entries.isEmpty)
             }
             Button(action: openSettings) { HeaderIcon(symbol: "gearshape") }.accessibilityLabel("Settings")
         }
