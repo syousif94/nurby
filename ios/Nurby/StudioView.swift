@@ -53,6 +53,8 @@ struct StudioView: View {
     @State private var dockPage: Int? = 1
     /// The axis a drag on the tools locked to (only up/down resizes the bottom panels).
     @State private var toolsAxis: Axis?
+    /// The bottom panels are paging sideways: a pill above the tools shows they drag up and down.
+    @State private var dockScrolling = false
     @State private var keyboardUp = false
     /// Where the keyboard last said it would be (screen coordinates).
     @State private var keyboardFrame: CGRect = .zero
@@ -221,6 +223,8 @@ struct StudioView: View {
             // Docked (upright), the side insets are only the camera's strip up top: the tools run
             // along the bottom under it, edge to edge.
             .ignoresSafeArea(.container, edges: docked ? .horizontal : [])
+
+            if docked { toolsGrip }
 
             selectionOverlay
 
@@ -541,6 +545,7 @@ struct StudioView: View {
             .scrollTargetBehavior(.viewAligned)   // settle on a panel's edge, not part-way
             .scrollPosition(id: $dockPage, anchor: .center)
             .scrollDisabled(columnDrag != nil)
+            .onScrollPhaseChange { _, phase in dockScrolling = phase.isScrolling }
             .contentMargins(.horizontal, dockInset, for: .scrollContent)
             .scrollClipDisabled()   // keep the glass shadows
             // …but only above and below: panels scrolled off the sides stay clipped. Glass drawn
@@ -639,6 +644,24 @@ struct StudioView: View {
         agentPanel
             .fixedSize(horizontal: false, vertical: agentCollapsed)
             .frame(maxHeight: .infinity, alignment: .bottom)
+    }
+
+    /// While the bottom panels page sideways, a thin pill just above the tools (and moving with
+    /// them) says the tools drag up and down to resize the panels. It inverts what is behind it,
+    /// so it reads over any part colour; its own layer, so the blend reaches the viewport.
+    private var toolsGrip: some View {
+        VStack {
+            Spacer()
+            Capsule()
+                .fill(.white.opacity(dockScrolling && !typingDocked && dockVisible > 0 ? 0.85 : 0))
+                .frame(width: 36, height: 5)
+                .animation(.easeOut(duration: dockScrolling ? 0.15 : 0.4), value: dockScrolling)
+                .blendMode(.difference)
+                .padding(.bottom, 14 + dockVisible + 56 + 6)   // the tools are 56 tall
+        }
+        .frame(maxWidth: .infinity)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     /// A thin invisible strip along the panels' top edge: drag to resize them, or down past
