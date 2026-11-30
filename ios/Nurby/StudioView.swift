@@ -653,11 +653,11 @@ struct StudioView: View {
         VStack {
             Spacer()
             Capsule()
-                .fill(.white.opacity(dockScrolling && !typingDocked && dockVisible > 0 ? 0.85 : 0))
-                .frame(width: 36, height: 5)
+                .fill(.white.opacity(dockScrolling && !typingDocked && dockVisible > 0 ? 0.55 : 0))
+                .frame(width: 36, height: 3)
                 .animation(.easeOut(duration: dockScrolling ? 0.15 : 0.4), value: dockScrolling)
                 .blendMode(.difference)
-                .padding(.bottom, 14 + dockVisible + 56 + 6)   // the tools are 56 tall
+                .padding(.bottom, 14 + dockVisible + 56 + 8)   // the tools are 56 tall
         }
         .frame(maxWidth: .infinity)
         .allowsHitTesting(false)
