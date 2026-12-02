@@ -18,7 +18,7 @@ final class SketchController {
         }
     }
 
-    var tool: Tool = .rectangle { didSet { chain = []; drag = nil; marker = nil; anchor = nil } }
+    var tool: Tool = .rectangle { didSet { chain = []; drag = nil; marker = nil; anchor = nil; pointer = nil } }
     /// New lines, rectangles and circles are construction geometry (dashed; reference only, never
     /// part of a profile).
     var construction = false
@@ -45,6 +45,9 @@ final class SketchController {
     }
     /// Where the line being aimed would end.
     var hover: Snap?
+    /// A mouse, trackpad or Pencil resting over the sketch with nothing pressed (Mac, iPad): its snap
+    /// and guides show, and so does the line / rectangle / circle a click there would finish.
+    var pointer: Snap?
     /// The last tapped snap, shown until the next touch (taps have no hover to show it on).
     var marker: Snap?
     /// Picked curves and points (SolidCraft ids: `l1`, `c2`, `p3`, `c1.center`, `origin`), a
@@ -624,16 +627,16 @@ struct SketchCanvas: View {
                 var p = Path()
                 p.move(to: c.screen(c.chain[0].at))
                 for q in c.chain.dropFirst() { p.addLine(to: c.screen(q.at)) }
-                if let h = c.hover { p.addLine(to: c.screen(h.at)) }
+                if let h = c.hover ?? c.pointer { p.addLine(to: c.screen(h.at)) }
                 ctx.stroke(p, with: .color(pending), style: StrokeStyle(lineWidth: 2, dash: [5, 3]))
                 for q in c.chain { let s = c.screen(q.at); ctx.fill(Path(ellipseIn: CGRect(x: s.x - 4, y: s.y - 4, width: 8, height: 8)), with: .color(pending)) }
-                if let h = c.hover, let last = c.chain.last {
+                if let h = c.hover ?? c.pointer, let last = c.chain.last {
                     let d = h.at - last.at
                     let axis = abs(d.y) < 1e-9 && abs(d.x) > 1e-9 ? "  H" : abs(d.x) < 1e-9 && abs(d.y) > 1e-9 ? "  V" : ""
                     label(&ctx, String(format: "%.1f mm", simd_length(d)) + axis, at: c.screen(h.at))
                 }
             }
-            if let (a, b) = c.drag {
+            if let (a, b) = c.drag ?? c.anchor.flatMap({ a in c.pointer.map { (a, $0) } }) {
                 var p = Path()
                 if c.tool == .circle {
                     let r = simd_distance(a.at, b.at) * c.ppm, o = c.screen(a.at)
@@ -650,7 +653,7 @@ struct SketchCanvas: View {
             // What the finger is snapped to: a marker for the kind, its name, and dotted guides
             // to the points it lines up with.
             var shown: [CGPoint: SketchController.Snap] = [:]
-            for snap in [c.hover, c.drag?.0, c.drag?.1, c.marker, c.anchor].compactMap({ $0 }) { shown[c.screen(snap.at)] = snap }
+            for snap in [c.marker, c.anchor, c.pointer, c.hover, c.drag?.0, c.drag?.1].compactMap({ $0 }) { shown[c.screen(snap.at)] = snap }
             // A placed first corner / centre waiting for its second point.
             if let a = c.anchor {
                 let s = c.screen(a.at)
@@ -663,14 +666,14 @@ struct SketchCanvas: View {
                 for (dx, dy) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
                     x.move(to: CGPoint(x: s.x + 10 * dx, y: s.y + 10 * dy)); x.addLine(to: CGPoint(x: s.x + 70 * dx, y: s.y + 70 * dy))
                 }
-                ctx.stroke(x, with: .color(pending.opacity(0.6)), lineWidth: 1)
+                ctx.stroke(x, with: .color(pending.opacity(0.9)), lineWidth: 1.5)
                 ctx.fill(Path(ellipseIn: CGRect(x: s.x - 3, y: s.y - 3, width: 6, height: 6)), with: .color(pending))
             }
             for (s, snap) in shown {
                 for g in snap.guides {
                     var guide = Path()
                     guide.move(to: c.screen(g)); guide.addLine(to: s)
-                    ctx.stroke(guide, with: .color(Self.snapColor.opacity(0.7)), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
+                    ctx.stroke(guide, with: .color(Self.snapColor), style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
                 }
                 var m = Path()
                 switch snap.kind {
@@ -741,7 +744,8 @@ struct SketchTouchLayer: UIViewRepresentable {
         hold.minimumPressDuration = 0.3
         pan.delegate = c; pinch.delegate = c; draw.delegate = c; hold.delegate = c
         c.drawGesture = draw; c.holdGesture = hold
-        [draw, tap, pan, pinch, hold].forEach(v.addGestureRecognizer)
+        let hover = UIHoverGestureRecognizer(target: c, action: #selector(Coordinator.hover(_:)))
+        [draw, tap, pan, pinch, hold, hover].forEach(v.addGestureRecognizer)
         return v
     }
 
@@ -834,6 +838,19 @@ struct SketchTouchLayer: UIViewRepresentable {
                 }.filter { $0.1 * c.ppm < 14 }.min { $0.1 < $1.1 }
                 if let r = near?.0 { parent.projectReference(r) } else if let v = g.view { parent.project(at, v) }
             default: break
+            }
+        }
+
+        /// A pointer moving over the sketch with nothing pressed: show what the drawing tools would
+        /// snap to there (marker, label, guides) and the shape a click would finish.
+        @objc func hover(_ g: UIHoverGestureRecognizer) {
+            switch g.state {
+            case .began, .changed:
+                switch c.tool {
+                case .line, .rectangle, .circle, .point: c.pointer = c.snap(g.location(in: g.view))
+                default: c.pointer = nil
+                }
+            default: c.pointer = nil
             }
         }
 

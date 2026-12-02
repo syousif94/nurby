@@ -171,5 +171,8 @@ Keyboard: while one covers the screen (`keyboardWillChangeFrame`, measured again
 stale one after rotating doesn't count) a Done strip sits over it (`StudioView.keyboardDone`, `safeAreaInset`, light blur).
 Files live where Traces keeps its library: the app's Documents folder on iPhone/iPad, ~/Documents/Nurby on the Mac (`DesignModel.filesDir`).
 The Mac app is the iPad app through Mac Catalyst (`Nurby-Mac` target; the xcframework has a macabi slice).
+Pointer hover (Mac, iPad trackpad/Pencil): resting on a bar tool shows its `ToolPreview` (`onContinuousHover` in `ToolScrubber`); in a sketch,
+the drawing tools show the snap, its guides and the line / rectangle / circle a click would finish (`SketchController.pointer`, `UIHoverGestureRecognizer`).
+Snap guides are full-strength orange, 1.5 pt, dashed 4/3.
 Not yet: arcs in the touch sketcher,
 voice input, a Metal/wgpu viewport, the 60 fps / 50-feature gate on an iPad.

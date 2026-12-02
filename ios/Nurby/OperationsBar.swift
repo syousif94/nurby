@@ -275,6 +275,14 @@ private struct ToolScrubber: ViewModifier {
                     }
             )
             .onChange(of: down) { _, d in if !d && scrub.scrubbing { finish() } }
+            // A mouse or trackpad pointer resting on a tool shows its name the same way (Mac, iPad).
+            .onContinuousHover(coordinateSpace: .global) { phase in
+                guard !scrub.scrubbing else { return }
+                switch phase {
+                case .active(let p): scrub.active = scrub.items.first { $0.value.frame.insetBy(dx: -2, dy: -2).contains(p) }?.key
+                case .ended: scrub.active = nil
+                }
+            }
             .overlay(alignment: .topLeading) {
                 if let id = scrub.active, let item = scrub.items[id] {
                     ToolPreview(item: item)
