@@ -4,8 +4,8 @@ options:
   bundleIdPrefix: com.sammy
   deploymentTarget:
     iOS: "26.0"
-targets:
-  Nurby:
+targetTemplates:
+  NurbyApp:
     type: application
     platform: iOS
     sources:
@@ -26,3 +26,22 @@ targets:
         INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "Nurby listens when you hold the mic so you can describe changes to your part."
         INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: "Nurby transcribes speech on device to drive the agent."
+targets:
+  Nurby:
+    templates: [NurbyApp]
+  # The Mac app: the same iPad app through Mac Catalyst (UIKit, PencilKit and SceneKit run as they are).
+  # Not sandboxed, like Traces' Mac app, so designs live in ~/Documents/Nurby.
+  Nurby-Mac:
+    templates: [NurbyApp]
+    settings:
+      base:
+        PRODUCT_NAME: Nurby
+        SUPPORTS_MACCATALYST: YES
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER: NO
+        TARGETED_DEVICE_FAMILY: "2,6"
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.graphics-design
+        "EXCLUDED_ARCHS[sdk=macosx*]": x86_64

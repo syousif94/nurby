@@ -14,7 +14,7 @@ After each change: build, commit, and deploy to SelfStore if it is running here 
   It is the kernel, the engine (`Session::execute`, dotted command ids) and the MCP tool layer.
 - `crates/nurby-core` — Rust, exported to Swift with UniFFI. `Studio` = one open design: a headless
   SolidCraft session behind SolidCraft's own in-process MCP `Server` (tools, instructions, argument
-  checks, path scope = the app's Documents folder). All calls run on one worker thread (SolidCraft's
+  checks, path scope = `DesignModel.filesDir`: the app's Documents folder on iPhone/iPad, ~/Documents/Nurby on the Mac). All calls run on one worker thread (SolidCraft's
   session is single-threaded). Exposes `tools_json`, `call_tool`, `execute`, `inspect_json`, `meshes`.
   Swift never holds kernel pointers.
 - `crates/uniffi-bindgen` — generates the Swift bindings (UniFFI 0.32, proc-macro style).
@@ -39,7 +39,9 @@ After each change: build, commit, and deploy to SelfStore if it is running here 
   (`_`-prefixed keys are stripped for OpenRouter). The agent calls exactly SolidCraft's MCP tools. No private agent API: the UI runs the same engine commands.
 
 ## Build
-- Toolchain: `rust-toolchain.toml` (Rust 1.99.1, as SolidCraft pins), iOS targets included.
+- Toolchain: `rust-toolchain.toml` (Rust 1.99.1, as SolidCraft pins), iOS + Mac Catalyst targets included.
+- Mac app: scheme `Nurby-Mac` builds the same app with Mac Catalyst (not sandboxed, signed ad hoc like Traces' Mac app):
+  `xcodebuild -project Nurby.xcodeproj -scheme Nurby-Mac -destination 'platform=macOS,variant=Mac Catalyst' -derivedDataPath ../build/dd build`
 - Rust tests: `cargo test -p nurby-core` (first build compiles all of SolidCraft: ~10 min, several GB).
 - iOS framework + bindings: `scripts/build-xcframework.sh`
 - Xcode project: `cd ios && xcodegen && open Nurby.xcodeproj`
@@ -167,5 +169,7 @@ SolidCraft's `expr.evaluate` via `DesignModel.evaluate`, cached in `evaluations`
 primitive ghost uses the same values, so sizes and placements written as expressions draw too.
 Keyboard: while one covers the screen (`keyboardWillChangeFrame`, measured against the screen, so a hardware keyboard's bar or a
 stale one after rotating doesn't count) a Done strip sits over it (`StudioView.keyboardDone`, `safeAreaInset`, light blur).
+Files live where Traces keeps its library: the app's Documents folder on iPhone/iPad, ~/Documents/Nurby on the Mac (`DesignModel.filesDir`).
+The Mac app is the iPad app through Mac Catalyst (`Nurby-Mac` target; the xcframework has a macabi slice).
 Not yet: arcs in the touch sketcher,
 voice input, a Metal/wgpu viewport, the 60 fps / 50-feature gate on an iPad.
