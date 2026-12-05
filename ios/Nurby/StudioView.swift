@@ -54,7 +54,6 @@ struct StudioView: View {
     /// The axis a drag on the tools locked to (only up/down resizes the bottom panels).
     @State private var toolsAxis: Axis?
     /// The bottom panels are paging sideways: a pill above the tools shows they drag up and down.
-    @State private var dockScrolling = false
     @State private var keyboardUp = false
     /// Where the keyboard last said it would be (screen coordinates).
     @State private var keyboardFrame: CGRect = .zero
@@ -545,7 +544,6 @@ struct StudioView: View {
             .scrollTargetBehavior(.viewAligned)   // settle on a panel's edge, not part-way
             .scrollPosition(id: $dockPage, anchor: .center)
             .scrollDisabled(columnDrag != nil)
-            .onScrollPhaseChange { _, phase in dockScrolling = phase.isScrolling }
             .contentMargins(.horizontal, dockInset, for: .scrollContent)
             .scrollClipDisabled()   // keep the glass shadows
             // …but only above and below: panels scrolled off the sides stay clipped. Glass drawn
@@ -646,16 +644,16 @@ struct StudioView: View {
             .frame(maxHeight: .infinity, alignment: .bottom)
     }
 
-    /// While the bottom panels page sideways, a thin pill just above the tools (and moving with
-    /// them) says the tools drag up and down to resize the panels. It inverts what is behind it,
+    /// A thin pill just above the tools (and moving with them) says the tools drag up and down
+    /// to resize the panels. It inverts what is behind it,
     /// so it reads over any part colour; its own layer, so the blend reaches the viewport.
     private var toolsGrip: some View {
         VStack {
             Spacer()
             Capsule()
-                .fill(.white.opacity(dockScrolling && !typingDocked && dockVisible > 0 ? 0.55 : 0))
+                .fill(.white.opacity(!typingDocked && dockVisible > 0 ? 0.55 : 0))
                 .frame(width: 36, height: 3)
-                .animation(.easeOut(duration: dockScrolling ? 0.15 : 0.4), value: dockScrolling)
+                .animation(.easeOut(duration: 0.2), value: typingDocked)
                 .blendMode(.difference)
                 .padding(.bottom, 14 + dockVisible + 56 + 8)   // the tools are 56 tall
         }
