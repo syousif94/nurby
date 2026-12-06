@@ -7,7 +7,7 @@ import simd
 @MainActor @Observable
 final class SketchController {
     enum Tool: String, CaseIterable, Identifiable {
-        case line, rectangle, circle, point, select, project
+        case select, line, rectangle, circle, point, project
         var id: String { rawValue }
         var label: String { rawValue.capitalized }
         var symbol: String {

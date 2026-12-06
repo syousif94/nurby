@@ -248,6 +248,8 @@ private struct ToolScrubber: ViewModifier {
     @State private var lastReveal: String?
     /// The touch that started the current scrub, to tell a hold from a swipe on a scrolling bar.
     @State private var touch = 0
+    /// How far the finger has gone: a touch the scroll view takes away before it moves is still a tap.
+    @State private var moved: CGFloat = 0
 
     func body(content: Content) -> some View {
         content
@@ -273,6 +275,7 @@ private struct ToolScrubber: ViewModifier {
                         }
                         if cancelled { return }
                         let t = v.translation
+                        moved = max(moved, hypot(t.width, t.height))
                         // A quick sideways swipe on a scrolling bar scrolls it instead.
                         if !scrub.holding && abs(t.width) > 8 {
                             cancelled = true
@@ -297,7 +300,12 @@ private struct ToolScrubber: ViewModifier {
                         finish()
                     }
             )
-            .onChange(of: down) { _, d in if !d && scrub.scrubbing { finish() } }
+            .onChange(of: down) { _, d in
+                guard !d, scrub.scrubbing else { return }
+                // Taken away without `onEnded` (the bar's scroll view claimed a quick tap): run it if the finger hardly moved.
+                if !cancelled, moved < 10, let id = scrub.active, scrub.items[id]?.usable == true { perform(id) }
+                finish()
+            }
             // A mouse or trackpad pointer resting on a tool shows its name the same way (Mac, iPad).
             .onContinuousHover(coordinateSpace: .global) { phase in
                 guard !scrub.scrubbing else { return }
@@ -322,6 +330,7 @@ private struct ToolScrubber: ViewModifier {
     private func finish() {
         scrub.active = nil
         lastReveal = nil
+        moved = 0
         touch += 1
         // Still "scrubbing" for a moment, so the button the finger lifted from doesn't run its
         // tool a second time.
