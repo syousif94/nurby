@@ -119,8 +119,8 @@ toggle draws construction geometry (`construction:true`; circles via `sketch.con
 Other sketches (`DesignModel.sketches`, built part of the timeline) are drawn on their planes in 3D (`ViewportView.sketchNode`);
 with Project they also show flattened onto the open sketch as dashed purple (`Sketch.references`) and a tap brings
 one in (`sketch.project {sketch, curve}`). The sketch bar's tools scroll (`ViewThatFits`) between the pinned ✕ and ✓ (Done for a line chain is pinned too). Both bars scrub
-(`ToolScrub` / `toolScrubber` in OperationsBar.swift): touching a tool at once shows its icon and name above it (`ToolPreview`), sliding reads the
-others (haptic tick each; a scrolling bar follows the finger at its ends, `ToolScrub.reveal`), lifting uses it (the Constrain menu and Cancel sketch only name themselves; lifting off
+(`ToolScrub` / `toolScrubber` in OperationsBar.swift): touching a tool at once shows its icon and name above it (`ToolPreview`, just the tool's name, no instructions), sliding reads the
+others (haptic tick each; a scrolling bar follows the finger at its ends, `ToolScrub.reveal`; on a bar that overflows (`ToolScrub.scrolls`) a quick swipe scrolls it and scrubbing waits for a 0.22 s rest, `holding`), lifting uses it (the Constrain menu and Cancel sketch only name themselves; lifting off
 the bar or moving up/down uses nothing). New sketch and Add shape are plain tools that open a chooser popover (`ChooserList`).
 Sketch hints and errors sit above the bar (measured offset), never over it, and the Project hint ignores touches.
 Snapping (`SketchController.snap`): existing points (ids) > line midpoints (`"mid:<line>"`, held there) > on a curve

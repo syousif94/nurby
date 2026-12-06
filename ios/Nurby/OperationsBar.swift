@@ -56,9 +56,10 @@ struct OperationsBar: View {
                 .padding(.horizontal, 8)
             }
             .onAppear { scrub.reveal = { id, anchor in withAnimation(.snappy(duration: 0.2)) { proxy.scrollTo(id, anchor: anchor) } } }
+            .onScrollGeometryChange(for: Bool.self) { $0.contentSize.width > $0.containerSize.width + 1 } action: { _, s in scrub.scrolls = s }
         }
         .tint(.primary)
-        .scrollDisabled(scrub.scrubbing)
+        .scrollDisabled(scrub.holding)
         .scrollClipDisabled()
         .frame(maxWidth: CGFloat(Self.ops.count) * 44 + 16)
         .frame(height: 56)
@@ -190,6 +191,11 @@ final class ToolScrub {
     /// The tool under the finger.
     var active: String?
     var scrubbing = false
+    /// The bar's tools don't all fit, so it scrolls: a quick sideways swipe scrolls it, and
+    /// scrubbing across it starts only once the finger has rested a moment (`holding`).
+    var scrolls = false
+    /// Scrubbing has taken the touch: the bar's scroll view stays still under the finger.
+    var holding = false
     /// The bar's frame (global), set by the scrubber.
     var bar: CGRect = .zero
     /// Scroll a tool into view (a bar in a scroll view sets this).
@@ -240,6 +246,8 @@ private struct ToolScrubber: ViewModifier {
     /// Up/down movement: the dock is being resized, so nothing runs.
     @State private var cancelled = false
     @State private var lastReveal: String?
+    /// The touch that started the current scrub, to tell a hold from a swipe on a scrolling bar.
+    @State private var touch = 0
 
     func body(content: Content) -> some View {
         content
@@ -252,10 +260,25 @@ private struct ToolScrubber: ViewModifier {
                         if !scrub.scrubbing {
                             scrub.scrubbing = true
                             cancelled = false
+                            scrub.holding = !scrub.scrolls
+                            touch += 1
+                            let mine = touch
                             UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.6)
+                            // On a scrolling bar, resting the finger a moment takes the touch for scrubbing.
+                            if scrub.scrolls {
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                                    if touch == mine && scrub.scrubbing && !cancelled { scrub.holding = true }
+                                }
+                            }
                         }
                         if cancelled { return }
                         let t = v.translation
+                        // A quick sideways swipe on a scrolling bar scrolls it instead.
+                        if !scrub.holding && abs(t.width) > 8 {
+                            cancelled = true
+                            scrub.active = nil
+                            return
+                        }
                         if abs(t.height) > 28 && abs(t.height) > abs(t.width) {
                             cancelled = true
                             scrub.active = nil
@@ -299,9 +322,10 @@ private struct ToolScrubber: ViewModifier {
     private func finish() {
         scrub.active = nil
         lastReveal = nil
+        touch += 1
         // Still "scrubbing" for a moment, so the button the finger lifted from doesn't run its
         // tool a second time.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { scrub.scrubbing = false }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { scrub.scrubbing = false; scrub.holding = false }
     }
 }
 
