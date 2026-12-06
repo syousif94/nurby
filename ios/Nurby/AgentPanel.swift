@@ -68,6 +68,7 @@ struct AgentPanel<Footer: View>: View {
                     .onChange(of: agent.entries.last?.live == true ? agent.entries.last?.text.count : nil) {
                         if let id = agent.entries.last?.id { proxy.scrollTo(id, anchor: .bottom) }
                     }
+                    .modifier(MoreBelowRule())
                 }
                 footer.padding(.trailing, cameraClearance)
             }
@@ -375,5 +376,24 @@ struct AgentPanel<Footer: View>: View {
     /// What one model call cost: "$0.012 · 18.2k in · 640 out".
     private func usageLine(_ u: Usage) -> some View {
         Text(u.label).font(.caption2.monospacedDigit()).foregroundStyle(.tertiary).lineLimit(1)
+    }
+}
+
+/// A hairline along a scroll view's bottom edge, shown while there is more below (it isn't
+/// scrolled to the end), so the list reads as separate from what sits under it.
+private struct MoreBelowRule: ViewModifier {
+    @State private var moreBelow = false
+
+    func body(content: Content) -> some View {
+        content
+            .onScrollGeometryChange(for: Bool.self) { g in
+                g.contentOffset.y + g.containerSize.height < g.contentSize.height + g.contentInsets.bottom - 2
+            } action: { _, more in moreBelow = more }
+            .overlay(alignment: .bottom) {
+                Divider()
+                    .opacity(moreBelow ? 1 : 0)
+                    .animation(.easeOut(duration: 0.15), value: moreBelow)
+                    .allowsHitTesting(false)
+            }
     }
 }
