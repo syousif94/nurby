@@ -658,6 +658,8 @@ struct StudioView: View {
                 .padding(.bottom, 14 + dockVisible + 56 + 8)   // the tools are 56 tall
         }
         .frame(maxWidth: .infinity)
+        // Centred on the screen like the bar it sits on, past the side insets (the Duo's camera strip).
+        .ignoresSafeArea(.container, edges: .horizontal)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
