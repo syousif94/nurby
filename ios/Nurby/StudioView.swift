@@ -259,6 +259,7 @@ struct StudioView: View {
         }
         .onChange(of: design.sketch.map { "\($0.id) \($0.name)" }) { _, key in
             sketcher.picked = []; sketcher.regionTaps = []; sketcher.chain = []; sketcher.drag = nil; sketcher.marker = nil; sketcher.anchor = nil
+            if key != nil { sketcher.tool = .select }
             if key != nil { sketcher.fit(design.sketch, in: visibleArea); closePanel() }
         }
         .onChange(of: design.selection.isEmpty) { _, empty in if empty { selectionExpanded = true } }

@@ -9,7 +9,7 @@ final class SketchController {
     enum Tool: String, CaseIterable, Identifiable {
         case line, rectangle, circle, point, select, project
         var id: String { rawValue }
-        var label: String { self == .project ? "Project (bring model edges, faces or other sketches in)" : rawValue.capitalized }
+        var label: String { rawValue.capitalized }
         var symbol: String {
             switch self {
             case .line: "line.diagonal"; case .rectangle: "rectangle"; case .circle: "circle"; case .point: "smallcircle.filled.circle"
@@ -18,7 +18,7 @@ final class SketchController {
         }
     }
 
-    var tool: Tool = .rectangle { didSet { chain = []; drag = nil; marker = nil; anchor = nil; pointer = nil } }
+    var tool: Tool = .select { didSet { chain = []; drag = nil; marker = nil; anchor = nil; pointer = nil } }
     /// New lines, rectangles and circles are construction geometry (dashed; reference only, never
     /// part of a profile).
     var construction = false
@@ -53,6 +53,9 @@ final class SketchController {
     /// Picked curves and points (SolidCraft ids: `l1`, `c2`, `p3`, `c1.center`, `origin`), a
     /// line's middle (`mid:l1`) or a sketch axis (`x`, `y`), in the order they were tapped.
     var picked: [String] = []
+
+    /// Tapping a tool picks it; tapping the one already on goes back to Select.
+    func choose(_ t: Tool) { tool = (tool == t && t != .select) ? .select : t }
 
     func togglePick(_ id: String) {
         if let i = picked.firstIndex(of: id) { picked.remove(at: i) } else { picked.append(id) }
@@ -1037,6 +1040,16 @@ struct SketchBar: View {
                     .font(.subheadline.weight(.semibold))
                     .scrubItem("done", name: "Done", symbol: "checkmark.circle", in: scrub)
             }
+            // Something picked: delete it (pinned, so it is always in reach).
+            if !deletable.isEmpty {
+                Button { if !scrub.blocksTaps { deletePicked() } } label: {
+                    Image(systemName: "trash").font(.system(size: 16, weight: .semibold)).foregroundStyle(Theme.conflict)
+                        .frame(width: 36, height: 36).background(Theme.conflict.opacity(0.12), in: .circle)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(deletable.count == 1 ? "Delete" : "Delete \(deletable.count)")
+                .scrubItem("delete", name: deletable.count == 1 ? "Delete" : "Delete \(deletable.count)", symbol: "trash", in: scrub)
+            }
             // Picked regions: save the sketch and extrude them (pinned, like Done).
             if regionCount > 0 {
                 Button { if !scrub.blocksTaps { extrude() } } label: {
@@ -1135,11 +1148,11 @@ struct SketchBar: View {
     /// How many closed regions are picked for an extrude.
     private var regionCount: Int { controller.chosenRegions(design.sketchRegions).count }
 
-    /// Drawing tools, construction toggle, Done, dimension, constrain and delete.
+    /// Drawing tools, construction toggle, dimension, constrain and mirror.
     private var tools: some View {
         HStack(spacing: 4) {
             ForEach(SketchController.Tool.allCases) { t in
-                Button { if !scrub.blocksTaps { controller.tool = t } } label: {
+                Button { if !scrub.blocksTaps { controller.choose(t) } } label: {
                     Image(systemName: t.symbol).font(.system(size: 18)).frame(width: 38, height: 44)
                         .background(controller.tool == t ? Theme.accent.opacity(0.18) : .clear, in: .rect(cornerRadius: 16))
                         .foregroundStyle(controller.tool == t ? Theme.accent : .primary)
@@ -1188,18 +1201,13 @@ struct SketchBar: View {
                 .disabled(mirror == nil).accessibilityLabel("Mirror")
                 .scrubItem("mirror", name: "Mirror", symbol: "arrow.left.and.right.righttriangle.left.righttriangle.right", in: scrub, usable: mirror != nil)
                 .id("mirror")
-            Button { if !scrub.blocksTaps { deletePicked() } } label: { Image(systemName: "trash").frame(width: 36, height: 44) }
-                .buttonStyle(OpButtonStyle(name: "Delete", highlight: false))
-                .disabled(deletable.isEmpty).accessibilityLabel("Delete")
-                .scrubItem("delete", name: "Delete", symbol: "trash", in: scrub, usable: !deletable.isEmpty)
-                .id("delete")
         }
         .fixedSize(horizontal: true, vertical: false)
     }
 
     /// A tool chosen by lifting a held finger on it (`toolScrubber`).
     private func perform(_ id: String) {
-        if let t = SketchController.Tool(rawValue: id) { controller.tool = t; return }
+        if let t = SketchController.Tool(rawValue: id) { controller.choose(t); return }
         switch id {
         case "construction": controller.construction.toggle()
         case "dimension": if canDimension { startDimension() }
