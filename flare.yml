@@ -1,0 +1,4 @@
+zone: sammyy.dev
+services:
+  - host: nurby.sammyy.dev
+    static: { dir: ./site }   # deployed to Cloudflare edge; stays up while the Mac sleeps

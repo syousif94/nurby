@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nurby — parametric CAD you can talk to</title>
+<meta name="description" content="Parametric CAD for iPad, iPhone and Mac: describe a part to an AI agent, watch it build, export real STEP.">
+<link rel="icon" href="icon.png">
+<style>
+:root {
+  --ink: #0d1726; --muted: #5d6878; --line: #e3e8ef; --blue: #1561f0; --bp: #0b3fbf; --bp2: #1a5cff; --paper: #fff;
+  --sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--paper); color: var(--ink); font: 17px/1.5 var(--sans); -webkit-font-smoothing: antialiased; }
+a { color: inherit; }
+.wrap { width: min(1120px, 100% - 40px); margin: 0 auto; }
+nav { position: sticky; top: 0; z-index: 10; background: rgba(255,255,255,.8); -webkit-backdrop-filter: saturate(180%) blur(18px); backdrop-filter: saturate(180%) blur(18px); }
+nav .wrap { display: flex; align-items: center; height: 56px; gap: 20px; }
+.brand { display: flex; align-items: center; gap: 9px; font-weight: 650; text-decoration: none; }
+.brand img { width: 26px; height: 26px; border-radius: 7px; }
+nav .links { margin-left: auto; display: flex; gap: 22px; font-size: 15px; }
+nav .links a { text-decoration: none; color: var(--muted); } nav .links a:hover { color: var(--ink); }
+
+/* Hero: a blueprint panel where the part is drawn, dimensioned, then extruded. */
+.hero { padding: 26px 0 0; }
+.bp { position: relative; border-radius: 28px; overflow: hidden; color: #fff; min-height: 620px;
+  background: radial-gradient(120% 90% at 50% 0%, var(--bp2), var(--bp) 70%);
+  box-shadow: 0 30px 80px -30px rgba(11,63,191,.55); }
+.bp::before { content: ""; position: absolute; inset: 0; opacity: .5;
+  background-image: linear-gradient(rgba(255,255,255,.13) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.13) 1px, transparent 1px),
+    linear-gradient(rgba(255,255,255,.06) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.06) 1px, transparent 1px);
+  background-size: 120px 120px, 120px 120px, 24px 24px, 24px 24px; }
+.bp .inner { position: relative; display: grid; grid-template-columns: 1fr 1fr; align-items: center; gap: 20px; padding: 64px 56px; min-height: 620px; }
+.bp h1 { font-size: clamp(42px, 6.6vw, 74px); line-height: 1.0; letter-spacing: -.035em; margin: 0 0 18px; font-weight: 750; }
+.bp .lede { font-size: clamp(17px, 2vw, 20px); color: rgba(255,255,255,.82); margin: 0 0 26px; max-width: 470px; }
+.cta { display: inline-flex; align-items: center; gap: 8px; padding: 12px 20px; border-radius: 999px; background: #fff; color: var(--bp); font-weight: 650; text-decoration: none; font-size: 16px; }
+.cta.ghost { background: rgba(255,255,255,.14); color: #fff; margin-left: 8px; }
+.prompt { margin-top: 30px; max-width: 470px; padding: 14px 16px; border-radius: 16px; background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.2); font-size: 15px; min-height: 76px; }
+.prompt b { display: block; font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: rgba(255,255,255,.65); margin-bottom: 4px; }
+.caret { display: inline-block; width: 2px; height: 1.1em; vertical-align: -3px; background: #fff; animation: blink 1s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+svg.part { width: 100%; height: auto; overflow: visible; }
+.part .draw { fill: none; stroke: #fff; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.part .dim { fill: none; stroke: rgba(255,255,255,.7); stroke-width: 1.2; }
+.part text { fill: #fff; font: 600 13px var(--mono); }
+.part .solid { opacity: 0; transition: opacity .8s; }
+.part.built .solid { opacity: 1; }
+.part .face-top { fill: rgba(255,255,255,.92); } .part .face-front { fill: rgba(205,220,255,.85); } .part .face-side { fill: rgba(170,195,255,.8); }
+.part .hole { fill: #2a5fe0; }
+.status { position: absolute; left: 56px; bottom: 26px; font: 12px var(--mono); color: rgba(255,255,255,.7); letter-spacing: .04em; }
+
+section.block { padding: 100px 0 0; }
+.eyebrow { font-size: 13px; font-weight: 650; letter-spacing: .08em; text-transform: uppercase; color: var(--blue); margin: 0 0 10px; }
+h2 { font-size: clamp(30px, 4.4vw, 46px); line-height: 1.08; letter-spacing: -.028em; margin: 0 0 14px; font-weight: 720; max-width: 760px; }
+.sub { color: var(--muted); max-width: 640px; margin: 0; font-size: 18px; }
+
+.shots { display: grid; grid-template-columns: 1fr 1fr; gap: 34px; margin-top: 46px; }
+.ipad { border-radius: 30px; padding: 12px; background: #1b1d22; box-shadow: 0 30px 70px -28px rgba(13,23,38,.45); }
+.ipad img { display: block; width: 100%; border-radius: 19px; }
+figcaption { margin-top: 14px; color: var(--muted); font-size: 15px; text-align: center; }
+
+.features { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin-top: 44px; }
+.f { padding: 26px 24px; border-radius: 18px; background: #f6f8fb; border: 1px solid #edf1f6; }
+.f .ico { font: 600 12px var(--mono); color: var(--blue); letter-spacing: .06em; margin-bottom: 12px; }
+.f h3 { margin: 0 0 6px; font-size: 18px; letter-spacing: -.01em; }
+.f p { margin: 0; color: var(--muted); font-size: 15px; }
+
+.steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0; margin-top: 46px; border: 1px solid var(--line); border-radius: 18px; overflow: hidden; }
+.step { padding: 24px 22px; border-right: 1px solid var(--line); }
+.step:last-child { border-right: 0; }
+.step span { font: 600 12px var(--mono); color: var(--blue); }
+.step h4 { margin: 8px 0 6px; font-size: 17px; }
+.step p { margin: 0; color: var(--muted); font-size: 14.5px; }
+
+.install { margin: 110px 0 0; padding: 54px 40px; border-radius: 28px; background: #f4f7fc; border: 1px solid #e6edf8; display: grid; grid-template-columns: auto 1fr auto; gap: 30px; align-items: center; }
+.install img { width: 96px; height: 96px; border-radius: 22px; box-shadow: 0 12px 30px -10px rgba(11,63,191,.5); }
+.install h2 { font-size: 32px; margin: 0 0 6px; }
+.install p { margin: 0; color: var(--muted); }
+.install .cta { background: var(--blue); color: #fff; }
+footer { padding: 60px 0 50px; color: var(--muted); font-size: 14px; text-align: center; }
+footer a { color: var(--ink); text-decoration: none; font-weight: 550; }
+code { font-family: var(--mono); font-size: .88em; background: #eef2f8; padding: .1em .35em; border-radius: 5px; }
+
+.reveal { opacity: 0; transform: translateY(18px); transition: opacity .7s, transform .7s cubic-bezier(.2,.8,.2,1); }
+.reveal.in { opacity: 1; transform: none; }
+@media (max-width: 880px) {
+  .bp .inner { grid-template-columns: 1fr; padding: 40px 26px 64px; }
+  .status { left: 26px; }
+  .shots, .features { grid-template-columns: 1fr; }
+  .steps { grid-template-columns: 1fr 1fr; } .step:nth-child(2) { border-right: 0; } .step:nth-child(-n+2) { border-bottom: 1px solid var(--line); }
+  .install { grid-template-columns: 1fr; text-align: center; justify-items: center; }
+}
+@media (max-width: 560px) {
+  .wrap { width: calc(100% - 24px); }
+  nav .links a:not(:last-child) { display: none; }
+  .bp { border-radius: 22px; min-height: 0; } .bp .inner { min-height: 0; }
+  .cta.ghost { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } .reveal { opacity: 1; transform: none; } }
+</style>
+</head>
+<body>
+<nav><div class="wrap">
+  <a class="brand" href="#"><img src="icon.png" alt="">Nurby</a>
+  <div class="links"><a href="#how">How it works</a><a href="#features">Features</a><a href="https://github.com/syousif94/nurby">GitHub</a></div>
+</div></nav>
+
+<header class="hero"><div class="wrap">
+  <div class="bp">
+    <div class="inner">
+      <div>
+        <h1>Parametric CAD you can talk to.</h1>
+        <p class="lede">Describe a part. An agent sketches, dimensions and extrudes it on a real CAD kernel, right on your iPad, iPhone or Mac, then you export a STEP file.</p>
+        <a class="cta" href="#install">Get Nurby</a><a class="cta ghost" href="https://github.com/syousif94/nurby">Source</a>
+        <div class="prompt"><b>Agent</b><span id="typed"></span><span class="caret"></span></div>
+      </div>
+      <svg class="part" id="part" viewBox="0 0 460 400" aria-hidden="true">
+        <!-- The finished plate, in isometric -->
+        <g class="solid">
+          <polygon class="face-front" points="70,250 250,330 250,352 70,272"/>
+          <polygon class="face-side" points="250,330 400,250 400,272 250,352"/>
+          <polygon class="face-top" points="70,250 220,170 400,250 250,330"/>
+          <ellipse class="hole" cx="110" cy="250" rx="9" ry="5"/><ellipse class="hole" cx="220" cy="190" rx="9" ry="5"/>
+          <ellipse class="hole" cx="360" cy="250" rx="9" ry="5"/><ellipse class="hole" cx="250" cy="310" rx="9" ry="5"/>
+        </g>
+        <!-- The sketch: outline, holes, dimensions -->
+        <g id="sketch">
+          <rect class="draw" x="90" y="60" width="280" height="210" rx="4" pathLength="1"/>
+          <circle class="draw" cx="114" cy="84" r="8" pathLength="1"/><circle class="draw" cx="346" cy="84" r="8" pathLength="1"/>
+          <circle class="draw" cx="114" cy="246" r="8" pathLength="1"/><circle class="draw" cx="346" cy="246" r="8" pathLength="1"/>
+          <g class="dims">
+            <path class="dim" d="M90 36 V50 M370 36 V50 M90 43 H370"/><text x="212" y="32">80.00</text>
+            <path class="dim" d="M394 60 H408 M394 270 H408 M401 60 V270"/><text x="414" y="170">60.00</text>
+            <path class="dim" d="M114 84 L150 120"/><text x="152" y="134">⌀ 3.20 ×4</text>
+          </g>
+        </g>
+      </svg>
+    </div>
+    <div class="status" id="status">SKETCH 1 · XY PLANE</div>
+  </div>
+</div></header>
+
+<main class="wrap">
+  <section class="block" id="how">
+    <p class="eyebrow reveal">How it works</p>
+    <h2 class="reveal">Watch it build, then change anything.</h2>
+    <p class="sub reveal">The agent models through the same commands the touch UI uses, so every step it takes lands in the feature list as an ordinary, editable step.</p>
+    <div class="steps reveal">
+      <div class="step"><span>01</span><h4>Describe</h4><p>Type, dictate, mark up a photo or draw with the Pencil.</p></div>
+      <div class="step"><span>02</span><h4>Build</h4><p>Sketches, constraints and features appear live in the viewport.</p></div>
+      <div class="step"><span>03</span><h4>Tweak</h4><p>Edit a dimension or parameter, roll back, branch a version.</p></div>
+      <div class="step"><span>04</span><h4>Export</h4><p>STEP for your CAD tools, STL or 3MF for the printer.</p></div>
+    </div>
+    <div class="shots">
+      <figure class="reveal" style="margin:0"><div class="ipad"><img src="start.jpg" alt="Nurby start page with recent designs" loading="lazy"></div><figcaption>Start from a sentence or an existing design.</figcaption></figure>
+      <figure class="reveal" style="margin:0"><div class="ipad"><img src="studio.jpg" alt="Nurby studio with the demo plate, feature list and agent panel" loading="lazy"></div><figcaption>The studio: viewport, features and the agent side by side.</figcaption></figure>
+    </div>
+  </section>
+
+  <section class="block" id="features">
+    <p class="eyebrow reveal">Features</p>
+    <h2 class="reveal">A real kernel, in your pocket.</h2>
+    <p class="sub reveal">Nurby runs the open-source SolidCraft kernel in-process on the device. Nothing is modeled on a server.</p>
+    <div class="features">
+      <div class="f reveal"><div class="ico">SKETCH</div><h3>Sketch on any face</h3><p>Lines, rectangles and circles on a plane or a face, with dimensions and constraints.</p></div>
+      <div class="f reveal"><div class="ico">FEATURES</div><h3>Solid modeling</h3><p>Extrude, revolve, fillet, chamfer and shell, with live previews and editable steps.</p></div>
+      <div class="f reveal"><div class="ico">PARAMS</div><h3>Unit-aware parameters</h3><p>Expressions like <code>width / 2 + 3 mm</code>, undo and redo, a rollback bar, and versions with branches.</p></div>
+      <div class="f reveal"><div class="ico">AGENT</div><h3>Bring your own model</h3><p>Claude through the Claude API, or any tool-calling model on OpenRouter. Keys stay in your Keychain.</p></div>
+      <div class="f reveal"><div class="ico">INPUT</div><h3>Show, don’t tell</h3><p>Pen markup and photos go to the agent along with your words.</p></div>
+      <div class="f reveal"><div class="ico">EXPORT</div><h3>STEP, STL, 3MF</h3><p>Designs autosave to the Files app and export to the formats your tools expect.</p></div>
+    </div>
+  </section>
+
+  <div class="install reveal" id="install">
+    <img src="icon.png" alt="">
+    <div><h2>Install Nurby</h2><p>Add <code>syousif94/nurby</code> to <a href="https://syousif94.github.io/SelfStore/">SelfStore</a> and install it on your iPhone or iPad over the air. iOS 26 or later.</p></div>
+    <a class="cta" href="https://github.com/syousif94/nurby">View on GitHub</a>
+  </div>
+</main>
+<footer>Made by <a href="https://sammyy.dev">Sammy Yousif</a> · built on <a href="https://github.com/tangency-labs/solidcraft">SolidCraft</a></footer>
+
+<script>
+const io = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); } }), { rootMargin: '0px 0px -8% 0px' });
+document.querySelectorAll('.reveal').forEach(el => io.observe(el));
+
+// Hero loop: type the request, draw the sketch stroke by stroke, show dimensions, then extrude.
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const sleep = ms => new Promise(r => setTimeout(r, reduce ? 0 : ms));
+const typed = document.getElementById('typed'), part = document.getElementById('part'), status = document.getElementById('status');
+const strokes = [...part.querySelectorAll('#sketch .draw')], dims = part.querySelector('.dims'), sketch = part.querySelector('#sketch');
+const request = 'An 80 × 60 mm plate, 4 mm thick, with M3 holes in the corners.';
+function anim(el, props, ms) { return el.animate(props, { duration: reduce ? 0 : ms, fill: 'forwards', easing: 'cubic-bezier(.4,0,.2,1)' }).finished; }
+async function loop() {
+  for (;;) {
+    part.classList.remove('built'); sketch.style.opacity = 1; dims.style.opacity = 0; typed.textContent = '';
+    strokes.forEach(s => { s.getAnimations().forEach(a => a.cancel()); s.style.strokeDasharray = 1; s.style.strokeDashoffset = 1; });
+    status.textContent = 'WAITING FOR A REQUEST';
+    for (const ch of request) { typed.textContent += ch; await sleep(28 + Math.random() * 30); }
+    await sleep(400); status.textContent = 'SKETCH 1 · XY PLANE';
+    for (const s of strokes) { await anim(s, [{ strokeDashoffset: 1 }, { strokeDashoffset: 0 }], s.tagName === 'rect' ? 900 : 260); }
+    status.textContent = 'CONSTRAINTS · FULLY DEFINED';
+    await anim(dims, [{ opacity: 0 }, { opacity: 1 }], 500); await sleep(1100);
+    status.textContent = 'EXTRUDE 1 · 4.00 MM';
+    await anim(sketch, [{ opacity: 1 }, { opacity: 0 }], 500); part.classList.add('built');
+    await sleep(900); status.textContent = 'EXPORTED · PLATE.STEP';
+    if (reduce) return;
+    await sleep(4200);
+  }
+}
+loop();
+</script>
+</body>
+</html>
