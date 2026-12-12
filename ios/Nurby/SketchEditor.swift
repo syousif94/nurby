@@ -1036,13 +1036,13 @@ struct SketchBar: View {
             }
             // Ends the line being drawn (pinned, so it is never scrolled out of sight).
             if controller.tool == .line && controller.chain.count >= 2 {
-                Button("Done") { if !scrub.blocksTaps { endChain() } }
+                Button("Done") { scrub.tap("done") { endChain() } }
                     .font(.subheadline.weight(.semibold))
                     .scrubItem("done", name: "Done", symbol: "checkmark.circle", in: scrub)
             }
             // Something picked: delete it (pinned, so it is always in reach).
             if !deletable.isEmpty {
-                Button { if !scrub.blocksTaps { deletePicked() } } label: {
+                Button { scrub.tap("delete") { deletePicked() } } label: {
                     Image(systemName: "trash").font(.system(size: 16, weight: .semibold)).foregroundStyle(Theme.conflict)
                         .frame(width: 36, height: 36).background(Theme.conflict.opacity(0.12), in: .circle)
                 }
@@ -1052,7 +1052,7 @@ struct SketchBar: View {
             }
             // Picked regions: save the sketch and extrude them (pinned, like Done).
             if regionCount > 0 {
-                Button { if !scrub.blocksTaps { extrude() } } label: {
+                Button { scrub.tap("extrude") { extrude() } } label: {
                     Label("Extrude", systemImage: "square.stack.3d.up.fill")
                         .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.accent)
                         .padding(.horizontal, 10).frame(height: 36)
@@ -1063,7 +1063,7 @@ struct SketchBar: View {
                 .scrubItem("extrude", name: regionCount == 1 ? "Extrude region" : "Extrude \(regionCount) regions", symbol: "square.stack.3d.up.fill", in: scrub)
             }
             Divider().frame(height: 28)
-            Button { if !scrub.blocksTaps { Task { await design.finishSketch() } } } label: {
+            Button { scrub.tap("finish") { Task { await design.finishSketch() } } } label: {
                 Image(systemName: "checkmark").font(.system(size: 16, weight: .bold)).foregroundStyle(.white)
                     .frame(width: 36, height: 36).background(Theme.accent, in: .circle)
             }
@@ -1152,7 +1152,7 @@ struct SketchBar: View {
     private var tools: some View {
         HStack(spacing: 4) {
             ForEach(SketchController.Tool.allCases) { t in
-                Button { if !scrub.blocksTaps { controller.choose(t) } } label: {
+                Button { scrub.tap(t.rawValue) { controller.choose(t) } } label: {
                     Image(systemName: t.symbol).font(.system(size: 18)).frame(width: 38, height: 44)
                         .background(controller.tool == t ? Theme.accent.opacity(0.18) : .clear, in: .rect(cornerRadius: 16))
                         .foregroundStyle(controller.tool == t ? Theme.accent : .primary)
@@ -1163,7 +1163,7 @@ struct SketchBar: View {
                 .id(t.rawValue)
             }
             // Construction mode: what's drawn next is reference geometry.
-            Button { if !scrub.blocksTaps { controller.construction.toggle() } } label: {
+            Button { scrub.tap("construction") { controller.construction.toggle() } } label: {
                 Image(systemName: "square.dashed").font(.system(size: 18)).frame(width: 38, height: 44)
                     .background(controller.construction ? Theme.accent.opacity(0.18) : .clear, in: .rect(cornerRadius: 16))
                     .foregroundStyle(controller.construction ? Theme.accent : .primary)
@@ -1174,7 +1174,7 @@ struct SketchBar: View {
             .scrubItem("construction", name: "Construction", symbol: "square.dashed", in: scrub)
             .id("construction")
             Divider().frame(height: 28)
-            Button { if !scrub.blocksTaps { startDimension() } } label: { Image(systemName: "ruler").frame(width: 36, height: 44) }
+            Button { scrub.tap("dimension") { startDimension() } } label: { Image(systemName: "ruler").frame(width: 36, height: 44) }
                 .buttonStyle(OpButtonStyle(name: "Dimension", highlight: false))
                 .disabled(!canDimension).accessibilityLabel("Dimension")
                 .scrubItem("dimension", name: "Dimension", symbol: "ruler", in: scrub, usable: canDimension)
@@ -1194,7 +1194,7 @@ struct SketchBar: View {
                 .accessibilityLabel("Constrain")
                 .scrubItem("constrain", name: "Constrain", symbol: "link", in: scrub, usable: false)
                 .id("constrain")
-            Button { if !scrub.blocksTaps { mirrorPicked() } } label: {
+            Button { scrub.tap("mirror") { mirrorPicked() } } label: {
                 Image(systemName: "arrow.left.and.right.righttriangle.left.righttriangle.right").frame(width: 40, height: 44)
             }
                 .buttonStyle(OpButtonStyle(name: "Mirror", highlight: false))

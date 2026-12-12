@@ -44,7 +44,7 @@ struct OperationsBar: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 2) {
                     ForEach(Self.ops) { op in
-                        Button { if !scrub.blocksTaps { run(op) } } label: { icon(op) }
+                        Button { scrub.tap(op.id) { run(op) } } label: { icon(op) }
                             .buttonStyle(OpButtonStyle(name: op.id)).accessibilityLabel(op.id)
                             .scrubItem(op.id, name: op.id, symbol: op.symbol, in: scrub)
                             .id(op.id)
@@ -200,8 +200,25 @@ final class ToolScrub {
     var bar: CGRect = .zero
     /// Scroll a tool into view (a bar in a scroll view sets this).
     @ObservationIgnored var reveal: ((String, UnitPoint) -> Void)?
-    /// The bar's buttons check this: lifting the finger runs the tool once, through the bar.
-    var blocksTaps: Bool { scrubbing }
+    /// The finger slid along the bar (or up or down off it): lifting runs the tool through the
+    /// bar, not the button it started on. Reset when the next touch starts.
+    var slid = false
+    /// The tool run last and when: a tap reaches both the button and the bar's gesture, and
+    /// whichever comes second is skipped.
+    @ObservationIgnored private var last: (id: String, at: Date)?
+
+    /// Run `id` unless it just ran from this same touch.
+    func run(_ id: String, _ action: () -> Void) {
+        if let l = last, l.id == id, Date().timeIntervalSince(l.at) < 0.5 { return }
+        last = (id, Date())
+        action()
+    }
+
+    /// A bar button's own tap: runs unless the finger slid along the bar, which the bar handles.
+    func tap(_ id: String, _ action: () -> Void) {
+        if slid { return }
+        run(id, action)
+    }
 
     /// The tool under `p`: nearest along the bar among those showing, so the gaps between tools and
     /// a finger just above the bar still count.
@@ -250,6 +267,8 @@ private struct ToolScrubber: ViewModifier {
     @State private var touch = 0
     /// How far the finger has gone: a touch the scroll view takes away before it moves is still a tap.
     @State private var moved: CGFloat = 0
+    /// Where the current touch started, to tell a new touch from the last one.
+    @State private var start: CGPoint?
 
     func body(content: Content) -> some View {
         content
@@ -259,7 +278,12 @@ private struct ToolScrubber: ViewModifier {
                 DragGesture(minimumDistance: 0, coordinateSpace: .global)
                     .updating($down) { _, state, _ in state = true }
                     .onChanged { v in
+                        // A new touch, even if the last one never ended (taken away before the view saw it).
+                        if v.startLocation != start { start = v.startLocation; scrub.scrubbing = false }
                         if !scrub.scrubbing {
+                            scrub.slid = false
+                            scrub.active = nil
+                            moved = 0
                             scrub.scrubbing = true
                             cancelled = false
                             scrub.holding = !scrub.scrolls
@@ -279,15 +303,18 @@ private struct ToolScrubber: ViewModifier {
                         // A quick sideways swipe on a scrolling bar scrolls it instead.
                         if !scrub.holding && abs(t.width) > 8 {
                             cancelled = true
+                            scrub.slid = true
                             scrub.active = nil
                             return
                         }
                         if abs(t.height) > 28 && abs(t.height) > abs(t.width) {
                             cancelled = true
+                            scrub.slid = true
                             scrub.active = nil
                             return
                         }
                         let id = scrub.item(at: v.location)
+                        if moved > 10 || scrub.active.map({ $0 != id }) == true { scrub.slid = true }
                         if id != scrub.active, id != nil, scrub.active != nil { UISelectionFeedbackGenerator().selectionChanged() }
                         scrub.active = id
                         if let (next, anchor) = scrub.hidden(beyond: v.location), next != lastReveal {
@@ -296,14 +323,14 @@ private struct ToolScrubber: ViewModifier {
                         }
                     }
                     .onEnded { _ in
-                        if !cancelled, let id = scrub.active, scrub.items[id]?.usable == true { perform(id) }
+                        if !cancelled, let id = scrub.active, scrub.items[id]?.usable == true { scrub.run(id) { perform(id) } }
                         finish()
                     }
             )
             .onChange(of: down) { _, d in
                 guard !d, scrub.scrubbing else { return }
                 // Taken away without `onEnded` (the bar's scroll view claimed a quick tap): run it if the finger hardly moved.
-                if !cancelled, moved < 10, let id = scrub.active, scrub.items[id]?.usable == true { perform(id) }
+                if !cancelled, moved < 10, let id = scrub.active, scrub.items[id]?.usable == true { scrub.run(id) { perform(id) } }
                 finish()
             }
             // A mouse or trackpad pointer resting on a tool shows its name the same way (Mac, iPad).
