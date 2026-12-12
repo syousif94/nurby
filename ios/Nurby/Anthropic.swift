@@ -3,12 +3,24 @@ import Foundation
 /// Where the agent's model runs: Claude through the Claude API with an Anthropic API key, or any
 /// tool-calling model through OpenRouter. Each keeps its own key (Keychain) and chosen model.
 enum Provider: String, CaseIterable, Identifiable {
-    case anthropic, openRouter
+    case aiProxy, openRouter, anthropic
 
     var id: String { rawValue }
-    var title: String { self == .anthropic ? "Claude API" : "OpenRouter" }
-    var keyName: String { self == .anthropic ? "Anthropic API key" : "OpenRouter API key" }
-    /// Keychain account the key is stored under.
+    var title: String {
+        switch self {
+        case .aiProxy: "AI Proxy"
+        case .openRouter: "OpenRouter"
+        case .anthropic: "Claude API"
+        }
+    }
+    var keyName: String {
+        switch self {
+        case .aiProxy: "AI Proxy account"
+        case .openRouter: "OpenRouter API key"
+        case .anthropic: "Anthropic API key"
+        }
+    }
+    /// Keychain account the key is stored under (AI Proxy keeps one per server: `AIProxy.Server.account`).
     var keyAccount: String { self == .anthropic ? "anthropic" : "openrouter" }
     var keyPlaceholder: String { self == .anthropic ? "sk-ant-…" : "sk-or-…" }
     var host: String { self == .anthropic ? "api.anthropic.com" : "openrouter.ai" }
@@ -16,6 +28,8 @@ enum Provider: String, CaseIterable, Identifiable {
         URL(string: self == .anthropic ? "https://platform.claude.com/settings/keys" : "https://openrouter.ai/keys")!
     }
     var keysLabel: String { self == .anthropic ? "platform.claude.com" : "openrouter.ai/keys" }
+    /// Whether the user pastes a key (the AI Proxy signs in instead).
+    var takesKey: Bool { self != .aiProxy }
 }
 
 /// A model the agent can run on, from either provider's model list.
@@ -48,6 +62,9 @@ enum Anthropic {
 
     struct APIError: LocalizedError {
         let message: String
+        /// The HTTP status and the server's own message, when the error came from one.
+        var status: Int? = nil
+        var detail: String? = nil
         var errorDescription: String? { message }
     }
 
@@ -329,7 +346,7 @@ enum SSE {
             for try await line in bytes.lines { body += line + "\n"; if body.count > 8000 { break } }
             let obj = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any]
             let msg = (obj?["error"] as? [String: Any])?["message"] as? String ?? body
-            throw Anthropic.APIError(message: "\(service) \(http.statusCode): \(msg)")
+            throw Anthropic.APIError(message: "\(service) \(http.statusCode): \(msg)", status: http.statusCode, detail: msg)
         }
         for try await line in bytes.lines {
             try Task.checkCancellation()

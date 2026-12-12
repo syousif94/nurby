@@ -1,9 +1,15 @@
+import AuthenticationServices
 import SwiftUI
 
-/// Where the agent runs (Claude API or OpenRouter), that provider's key (Keychain) and its model.
+/// Where the agent runs (AI Proxy, OpenRouter or the Claude API), that provider's key (Keychain) or AI Proxy
+/// sign-in, and its model.
 struct SettingsView: View {
     @Bindable var agent: AgentSession
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.webAuthenticationSession) private var webAuth
+    @State private var signingIn = false
+    @State private var signInError: String?
+    @State private var managing = false
     @State private var key = ""
     @State private var status: String?
     @State private var checking = false
@@ -17,12 +23,22 @@ struct SettingsView: View {
                         ForEach(Provider.allCases) { Text($0.title).tag($0) }
                     }
                     .pickerStyle(.segmented)
+                } header: {
+                    HStack(spacing: 6) {
+                        Text("Provider")
+                        if agent.provider == .aiProxy && agent.proxyServer == .test { AIProxyTestBadge() }
+                    }
                 } footer: {
-                    Text(agent.provider == .anthropic
-                         ? "Claude models, straight from Anthropic, billed to your Claude Console account."
-                         : "Any model that can call tools, billed to your OpenRouter account.")
+                    switch agent.provider {
+                    case .aiProxy: Text("Claude and other models, paid by card and billed daily. Sign in with your email; no API key needed.")
+                    case .openRouter: Text("My OpenRouter key: any model that can call tools, billed to your OpenRouter account.")
+                    case .anthropic: Text("Claude models, straight from Anthropic, billed to your Claude Console account.")
+                    }
                 }
 
+                if agent.provider == .aiProxy {
+                    proxyAccount
+                } else {
                 Section {
                     SecureField(agent.provider.keyPlaceholder, text: $key)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -40,9 +56,12 @@ struct SettingsView: View {
                 } footer: {
                     Text("Stored in this device's Keychain and sent only to \(agent.provider.host). Get one at [\(agent.provider.keysLabel)](\(agent.provider.keysURL.absoluteString)).")
                 }
+                }
 
                 Section {
-                    if agent.provider == .anthropic && !agent.hasKey {
+                    if agent.provider == .aiProxy && !agent.hasKey {
+                        Text("Sign in to see the models AI Proxy offers.").foregroundStyle(.secondary).font(.footnote)
+                    } else if agent.provider == .anthropic && !agent.hasKey {
                         Text("Add a key to see the Claude models it can use.").foregroundStyle(.secondary).font(.footnote)
                     } else if agent.models.isEmpty && agent.modelError == nil {
                         HStack { ProgressView(); Text("Loading models…").foregroundStyle(.secondary) }
@@ -68,9 +87,22 @@ struct SettingsView: View {
                 } footer: {
                     if agent.provider == .openRouter {
                         Text("Only models that can call tools are listed; the agent needs tools to build geometry. Prices are dollars per million input / output tokens, from OpenRouter.")
+                    } else if agent.provider == .aiProxy {
+                        Text("Only models that can call tools are listed; Claude models are the anthropic/… ones. Prices are dollars per million input / output tokens, from AI Proxy."
+                             + (agent.proxyServer == .test ? " aiproxy/echo (Test only) repeats your message back for free and builds nothing." : ""))
                     } else {
                         Text("Prices are dollars per million input / output tokens, at Anthropic's list rates.")
                     }
+                }
+
+                Section {
+                    Picker("AI Proxy server", selection: $agent.proxyServer) {
+                        ForEach(AIProxy.Server.allCases) { Text($0.title).tag($0) }
+                    }
+                } header: {
+                    Text("Developer")
+                } footer: {
+                    Text("Test is AI Proxy's development server: Stripe test mode and separate accounts. Emails ending in @example.com sign in with code 000000, and the free aiproxy/echo model repeats your message. Each server keeps its own sign-in.")
                 }
             }
             .searchable(text: $search, prompt: "Search models")
@@ -79,7 +111,77 @@ struct SettingsView: View {
             .task(id: agent.provider) {
                 key = ""
                 status = agent.hasKey ? "Key saved" : nil
+            }
+            // Again when the AI Proxy server or sign-in changes (they reset the model list).
+            .task(id: "\(agent.provider.rawValue)|\(agent.proxyServer.rawValue)|\(agent.proxyAccount?.email ?? "-")|\(agent.hasKey)") {
                 await agent.loadModels()
+                if agent.provider == .aiProxy { await agent.refreshProxyStatus() }
+            }
+            .sheet(isPresented: $managing, onDismiss: { Task { await agent.refreshProxyStatus() } }) {
+                if let key = agent.proxyAccount?.key { AIProxyManageView(server: agent.proxyServer, key: key) }
+            }
+        }
+    }
+
+    /// AI Proxy: Sign in, or who is signed in, today's spend and limit, Manage account and Sign out.
+    @ViewBuilder private var proxyAccount: some View {
+        Section {
+            if let account = agent.proxyAccount {
+                LabeledContent("Signed in as", value: agent.proxyStatus?.email ?? account.email)
+                if let s = agent.proxyStatus {
+                    LabeledContent("Today") {
+                        Text("\(Usage.dollars(s.usage_today ?? 0))" + (s.limit.map { " of \(Usage.dollars($0)) limit" } ?? ""))
+                            .monospacedDigit()
+                    }
+                    if s.billing_status == "none" {
+                        Text("Add a card in Manage account to use the agent.").font(.footnote).foregroundStyle(.orange)
+                    } else if s.billing_status == "past_due" {
+                        Text("A payment failed. Update your card in Manage account.").font(.footnote).foregroundStyle(.orange)
+                    }
+                } else if let e = agent.proxyStatusError {
+                    Text(e).font(.footnote).foregroundStyle(.red)
+                } else {
+                    HStack { ProgressView(); Text("Checking account…").foregroundStyle(.secondary) }
+                }
+                Button("Manage account") { managing = true }
+                Button("Sign out", role: .destructive) { agent.proxySignOut() }
+            } else {
+                HStack {
+                    Button("Sign in with email", action: signIn).disabled(signingIn)
+                    Spacer()
+                    if signingIn { ProgressView() }
+                }
+                if let signInError { Text(signInError).font(.footnote).foregroundStyle(.red) }
+            }
+        } header: {
+            HStack(spacing: 6) {
+                Text("AI Proxy account")
+                if agent.proxyServer == .test { AIProxyTestBadge() }
+            }
+        } footer: {
+            Text(agent.proxyAccount == nil
+                 ? "Sign in by email and add a card; you're billed daily for what the agent uses, up to a daily limit you set."
+                 : "Card, receipts, daily limit and usage are in Manage account. Sign out forgets this device's key for the \(agent.proxyServer.title) server.")
+        }
+    }
+
+    private func signIn() {
+        let server = agent.proxyServer
+        let state = AIProxy.newState()
+        signingIn = true
+        signInError = nil
+        Task {
+            defer { signingIn = false }
+            do {
+                let url = try await webAuth.authenticate(using: AIProxy.connectURL(server, state: state),
+                                                         callbackURLScheme: AIProxy.scheme, preferredBrowserSession: .shared)
+                let account = try AIProxy.parseCallback(url, state: state, server: server)
+                guard server == agent.proxyServer else { return }
+                agent.proxySignedIn(account)
+            } catch let e as ASWebAuthenticationSessionError where e.code == .canceledLogin {
+                // Closed by the user: nothing to say.
+            } catch {
+                signInError = error.localizedDescription
             }
         }
     }

@@ -32,7 +32,8 @@ After each change: build, commit, and deploy to SelfStore if it is running here 
   `DesignModel`; while a sketch is open the viewport camera goes orthographic onto its plane and a
   SwiftUI Canvas + UIKit gesture layer draw on top, in sketch mm.
 - The agent (`AgentSession`) is Claude through the Claude API (`Anthropic.swift`, raw HTTP Messages API,
-  Anthropic API key) or any tool-calling OpenRouter model (`OpenRouter.swift`), chosen per `Provider`
+  Anthropic API key), any tool-calling OpenRouter model (`OpenRouter.swift`), or AI Proxy (`AIProxy.swift`: the same
+  OpenRouter client at `{host}/api/v1` with a key from signing in by email), chosen per `Provider`
   in Settings or the composer's model menu; each provider has its own Keychain key, model and recents.
   History is kept in OpenAI chat format; `Anthropic` converts it per request and keeps Claude's raw
   content blocks (thinking included) on the assistant message as `_anthropic` to send back unchanged
@@ -174,5 +175,12 @@ The Mac app is the iPad app through Mac Catalyst (`Nurby-Mac` target; the xcfram
 Pointer hover (Mac, iPad trackpad/Pencil): resting on a bar tool shows its `ToolPreview` (`onContinuousHover` in `ToolScrubber`); in a sketch,
 the drawing tools show the snap, its guides and the line / rectangle / circle a click would finish (`SketchController.pointer`, `UIHoverGestureRecognizer`).
 Snap guides are full-strength orange, 1.5 pt, dashed 4/3.
+AI Proxy (contract: `../aiproxy/docs/APP_INTEGRATION.md`, app id and callback scheme `nurby`): Settings' first provider. "Sign in with
+email" runs `ASWebAuthenticationSession` on `{host}/connect`, checks `state` and that `base_url` is on that server, and keeps key/email/base_url
+as JSON in the Keychain per server (`aiproxy-live` / `aiproxy-test`); signed in, it shows the email, today's spend / limit (`GET /key`),
+Manage account (`AIProxyManageView`: `/manage` in a WKWebView with a Bearer header and a non-persistent data store; status refreshes on
+close) and Sign out (deletes the key). Errors: 401 signs out (error row with "Sign in"), 402 / 429 show the message with "Manage account"
+(`Entry.action`). Settings › Developer › "AI Proxy server: Live / Test" (TEST badge by the provider); Test offers the free `aiproxy/echo`
+model (no tools: the agent just shows its reply). Unit tests: `NurbyTests` (Swift Testing, `xcodebuild test -scheme Nurby`).
 Not yet: arcs in the touch sketcher,
 voice input, a Metal/wgpu viewport, the 60 fps / 50-feature gate on an iPad.

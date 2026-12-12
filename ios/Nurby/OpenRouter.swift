@@ -1,7 +1,8 @@
 import Foundation
 
 /// A minimal OpenRouter client: the model list and streamed chat completions with tools
-/// (OpenAI-compatible format).
+/// (OpenAI-compatible format). The AI Proxy speaks the same API, so it uses this client with its own
+/// base URL (`{host}/api/v1`) and key.
 enum OpenRouter {
     static let base = URL(string: "https://openrouter.ai/api/v1")!
 
@@ -33,14 +34,19 @@ enum OpenRouter {
 
     struct APIError: LocalizedError {
         let message: String
+        /// The HTTP status (or the error's numeric `code`) and the server's own message, when known.
+        var status: Int? = nil
+        var detail: String? = nil
         var errorDescription: String? { message }
     }
 
     /// Every model OpenRouter lists that can call tools (needed to drive the CAD kernel).
-    static func toolModels() async throws -> [ModelInfo] {
+    static func toolModels(base: URL = base, key: String? = nil, service: String = "OpenRouter") async throws -> [ModelInfo] {
         struct List: Decodable { let data: [Model] }
-        let (data, resp) = try await URLSession.shared.data(from: base.appending(path: "models"))
-        try check(resp, data)
+        var req = URLRequest(url: base.appending(path: "models"))
+        if let key { req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        try check(resp, data, service: service)
         return try JSONDecoder().decode(List.self, from: data).data.filter(\.supportsTools).map(\.info)
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
@@ -58,7 +64,7 @@ enum OpenRouter {
 
     /// One streamed chat completion. `messages` and `tools` are OpenAI-format JSON objects. `onThinking` gets
     /// each piece of the model's reasoning, for models that share it.
-    @MainActor static func complete(key: String, model: String, price: Price?, messages: [[String: Any]], tools: [[String: Any]],
+    @MainActor static func complete(base: URL = base, service: String = "OpenRouter", key: String, model: String, price: Price?, messages: [[String: Any]], tools: [[String: Any]],
                                     onThinking: @MainActor (String) -> Void = { _ in }) async throws -> [String: Any] {
         var req = URLRequest(url: base.appending(path: "chat/completions"))
         req.httpMethod = "POST"
@@ -76,8 +82,11 @@ enum OpenRouter {
         var text = ""
         var calls: [Int: [String: Any]] = [:]
         var usageObj: [String: Any]?
-        try await SSE.events(req, service: "OpenRouter") { chunk in
-            if let err = chunk["error"] as? [String: Any] { throw APIError(message: err["message"] as? String ?? "OpenRouter error") }
+        try await SSE.events(req, service: service) { chunk in
+            if let err = chunk["error"] as? [String: Any] {
+                let msg = err["message"] as? String ?? "\(service) error"
+                throw APIError(message: msg, status: err["code"] as? Int, detail: msg)
+            }
             if let u = chunk["usage"] as? [String: Any] { usageObj = u }
             guard let delta = (chunk["choices"] as? [[String: Any]])?.first?["delta"] as? [String: Any] else { return }
             if let r = delta["reasoning"] as? String, !r.isEmpty { onThinking(r) }
@@ -104,7 +113,7 @@ enum OpenRouter {
             return c
         }
         if !list.isEmpty { out["tool_calls"] = list }
-        if text.isEmpty && list.isEmpty && usageObj == nil { throw APIError(message: "OpenRouter returned no answer") }
+        if text.isEmpty && list.isEmpty && usageObj == nil { throw APIError(message: "\(service) returned no answer") }
         out["_usage"] = usage(usageObj ?? [:], price: price)
         return out
     }
@@ -120,10 +129,10 @@ enum OpenRouter {
         return usage
     }
 
-    private static func check(_ resp: URLResponse, _ data: Data) throws {
+    private static func check(_ resp: URLResponse, _ data: Data, service: String = "OpenRouter") throws {
         guard let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) else { return }
         let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         let msg = (obj?["error"] as? [String: Any])?["message"] as? String ?? String(data: data, encoding: .utf8) ?? ""
-        throw APIError(message: "OpenRouter \(http.statusCode): \(msg)")
+        throw APIError(message: "\(service) \(http.statusCode): \(msg)", status: http.statusCode, detail: msg)
     }
 }

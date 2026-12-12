@@ -29,6 +29,22 @@ targetTemplates:
 targets:
   Nurby:
     templates: [NurbyApp]
+    scheme:
+      testTargets: [NurbyTests]
+  # Unit tests (Swift Testing), hosted in the iOS app: `xcodebuild test -scheme Nurby -destination 'platform=iOS Simulator,name=…'`.
+  NurbyTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - NurbyTests
+    dependencies:
+      - target: Nurby
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.sammy.nurby.tests
+        SWIFT_VERSION: "6.0"
+        GENERATE_INFOPLIST_FILE: YES
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
   # The Mac app: the same iPad app through Mac Catalyst (UIKit, PencilKit and SceneKit run as they are).
   # Not sandboxed, like Traces' Mac app, so designs live in ~/Documents/Nurby.
   Nurby-Mac:

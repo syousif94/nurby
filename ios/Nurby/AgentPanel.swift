@@ -18,6 +18,8 @@ struct AgentPanel<Footer: View>: View {
     @ViewBuilder var footer: Footer
     /// Tool rows opened to show their arguments and result.
     @State private var expanded: Set<UUID> = []
+    /// AI Proxy's Manage account, opened from a 402 / 429 error row.
+    @State private var managing = false
 
     var body: some View {
         VStack(spacing: 10) {
@@ -26,7 +28,7 @@ struct AgentPanel<Footer: View>: View {
                     footer.padding(.trailing, cameraClearance)
                 } else {
                     Button(action: openSettings) {
-                        Label("Add an API key for the agent", systemImage: "key.horizontal")
+                        Label(agent.provider == .aiProxy ? "Sign in to AI Proxy for the agent" : "Add an API key for the agent", systemImage: "key.horizontal")
                             .font(.subheadline.weight(.medium)).frame(maxWidth: .infinity, minHeight: 36)
                     }
                     .tint(Theme.agent)
@@ -77,6 +79,9 @@ struct AgentPanel<Footer: View>: View {
         .padding(12)
         .clipShape(.rect(cornerRadius: Theme.panelRadius, style: .continuous))
         .glassEffect(in: .rect(cornerRadius: Theme.panelRadius))
+        .sheet(isPresented: $managing, onDismiss: { Task { await agent.refreshProxyStatus() } }) {
+            if let key = agent.proxyAccount?.key { AIProxyManageView(server: agent.proxyServer, key: key) }
+        }
     }
 
     /// Just the chat controls: new chat (and the cost) on the left, history and settings on the right.
@@ -141,11 +146,11 @@ struct AgentPanel<Footer: View>: View {
             .frame(width: 64, height: 64)
             VStack(spacing: 6) {
                 Text("Design by describing it").font(.title3.weight(.semibold))
-                Text("The agent builds and edits this design with the same tools you use. It runs on Claude with your Anthropic API key, or on any tool-calling model through OpenRouter.")
+                Text("The agent builds and edits this design with the same tools you use. It runs on Claude and other models through AI Proxy (sign in by email), with your Anthropic API key, or with your OpenRouter key.")
                     .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
             Button(action: openSettings) {
-                Label("Add an API key", systemImage: "plus")
+                Label(agent.provider == .aiProxy ? "Sign in to AI Proxy" : "Add an API key", systemImage: agent.provider == .aiProxy ? "person.crop.circle" : "plus")
                     .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
                     .padding(.horizontal, 18).frame(height: 40)
                     .background(Theme.agent, in: .capsule)
@@ -251,8 +256,19 @@ struct AgentPanel<Footer: View>: View {
         case .tool(let ok):
             toolRow(e, ok: ok)
         case .error:
-            Label(e.text, systemImage: "exclamationmark.octagon").font(.footnote).foregroundStyle(Theme.conflict)
-                .contextMenu { copyButton(e.text) }
+            VStack(alignment: .leading, spacing: 6) {
+                Label(e.text, systemImage: "exclamationmark.octagon").font(.footnote).foregroundStyle(Theme.conflict)
+                    .contextMenu { copyButton(e.text) }
+                switch e.action {
+                case .signIn:
+                    Button("Sign in to AI Proxy", action: openSettings).font(.footnote.weight(.medium)).buttonStyle(.bordered).tint(Theme.agent)
+                case .manageAccount:
+                    Button("Manage account") { managing = true }.font(.footnote.weight(.medium)).buttonStyle(.bordered).tint(Theme.agent)
+                        .disabled(agent.proxyAccount == nil)
+                case nil:
+                    EmptyView()
+                }
+            }
         }
     }
 

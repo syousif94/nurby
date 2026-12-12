@@ -133,7 +133,7 @@ struct AgentComposer: View {
             Divider()
             Picker("Provider", selection: $agent.provider) {
                 ForEach(Provider.allCases) { p in
-                    Text(agent.hasKey(p) ? p.title : "\(p.title) (no key)").tag(p)
+                    Text(providerLabel(p)).tag(p)
                 }
             }
             .pickerStyle(.menu)
@@ -147,6 +147,12 @@ struct AgentComposer: View {
             .background(.quaternary, in: .capsule)
         }
         .accessibilityLabel("Model")
+    }
+
+    private func providerLabel(_ p: Provider) -> String {
+        let title = p == .aiProxy && agent.proxyServer == .test ? "\(p.title) (TEST)" : p.title
+        if agent.hasKey(p) { return title }
+        return "\(title) (\(p == .aiProxy ? "signed out" : "no key"))"
     }
 
     private func modelButton(_ id: String) -> some View {

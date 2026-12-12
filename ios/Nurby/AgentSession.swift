@@ -6,6 +6,9 @@ import UIKit
 /// SolidCraft's own agents use (`execute`, `batch`, `inspect_design`, `measure`…).
 @MainActor @Observable
 final class AgentSession {
+    /// What an error row's button does: sign in again (AI Proxy 401) or open AI Proxy's Manage account (402, 429).
+    enum ErrorAction { case signIn, manageAccount }
+
     struct Entry: Identifiable {
         enum Kind { case user, agent, thinking, tool(ok: Bool), error }
         let id = UUID()
@@ -20,6 +23,8 @@ final class AgentSession {
         var usage: Usage? = nil
         /// Thinking that is still streaming in.
         var live = false
+        /// Errors: a button under the message.
+        var action: ErrorAction? = nil
     }
 
     /// A saved conversation (Application Support/Chats/<id>.json): what the recent-chats list shows.
@@ -54,7 +59,7 @@ final class AgentSession {
             modelError = nil
         }
     }
-    private var keys: [Provider: String] = Dictionary(uniqueKeysWithValues: Provider.allCases.compactMap { p in Keychain.read(p.keyAccount).map { (p, $0) } })
+    private var keys: [Provider: String] = Dictionary(uniqueKeysWithValues: Provider.allCases.filter(\.takesKey).compactMap { p in Keychain.read(p.keyAccount).map { (p, $0) } })
     private var chosen: [Provider: String] = Dictionary(uniqueKeysWithValues: Provider.allCases.compactMap { p in
         UserDefaults.standard.string(forKey: AgentSession.defaultsKey("model", p)).map { (p, $0) } })
     private var recents: [Provider: [String]] = Dictionary(uniqueKeysWithValues: Provider.allCases.map { p in
@@ -63,16 +68,68 @@ final class AgentSession {
     /// OpenRouter keeps the original UserDefaults names, so existing settings carry over.
     private static func defaultsKey(_ name: String, _ p: Provider) -> String { p == .openRouter ? name : "\(name).\(p.rawValue)" }
 
-    /// The current provider's key (Keychain).
+    // MARK: AI Proxy
+
+    /// Which AI Proxy server (Settings › Developer); each has its own sign-in.
+    var proxyServer: AIProxy.Server = .current {
+        didSet {
+            guard proxyServer != oldValue else { return }
+            AIProxy.Server.current = proxyServer
+            proxyAccount = AIProxy.account(proxyServer)
+            proxyStatus = nil
+            proxyStatusError = nil
+            if provider == .aiProxy { models = []; modelError = nil }
+        }
+    }
+    /// The current server's sign-in (key, email, API base URL), from the Keychain.
+    private(set) var proxyAccount: AIProxy.Account? = AIProxy.account(.current)
+    /// `GET {base_url}/key`: email, today's spend and limit.
+    private(set) var proxyStatus: AIProxy.Status?
+    private(set) var proxyStatusError: String?
+
+    func proxySignedIn(_ account: AIProxy.Account) {
+        AIProxy.save(account, for: proxyServer)
+        proxyAccount = account
+        proxyStatus = nil
+        proxyStatusError = nil
+        if provider == .aiProxy { models = []; modelError = nil }
+    }
+
+    /// Deletes the current server's stored key (no server call).
+    func proxySignOut() {
+        AIProxy.save(nil, for: proxyServer)
+        proxyAccount = nil
+        proxyStatus = nil
+        proxyStatusError = nil
+        if provider == .aiProxy { models = [] }
+    }
+
+    /// Reloads the account status; a 401 means the key was revoked (or this app disconnected): signed out.
+    func refreshProxyStatus() async {
+        guard let account = proxyAccount else { return }
+        let server = proxyServer
+        do {
+            let status = try await AIProxy.status(account)
+            guard server == proxyServer, account == proxyAccount else { return }
+            proxyStatus = status
+            proxyStatusError = nil
+        } catch {
+            guard server == proxyServer, account == proxyAccount else { return }
+            if AIProxy.Failure(error) == .signedOut { proxySignOut() } else { proxyStatusError = error.localizedDescription }
+        }
+    }
+
+    /// The current provider's key (Keychain; AI Proxy's comes from signing in).
     var apiKey: String? {
-        get { keys[provider] }
+        get { provider == .aiProxy ? proxyAccount?.key : keys[provider] }
         set {
+            if provider == .aiProxy { if newValue == nil { proxySignOut() }; return }
             keys[provider] = newValue?.isEmpty == false ? newValue : nil
             Keychain.write(provider.keyAccount, keys[provider])
             if provider == .anthropic { models = [] }
         }
     }
-    func hasKey(_ p: Provider) -> Bool { !(keys[p] ?? "").isEmpty }
+    func hasKey(_ p: Provider) -> Bool { p == .aiProxy ? proxyAccount != nil : !(keys[p] ?? "").isEmpty }
     var hasKey: Bool { hasKey(provider) }
 
     /// The current provider's model id.
@@ -96,16 +153,29 @@ final class AgentSession {
     func loadModels(force: Bool = false) async {
         guard force || models.isEmpty, !loadingModels else { return }
         let p = provider
-        if p == .anthropic && !hasKey(p) { return }
+        if p != .openRouter && !hasKey(p) { return }
+        let account = proxyAccount, server = proxyServer
         loadingModels = true
         defer { loadingModels = false }
         do {
-            let list = p == .anthropic ? try await Anthropic.models(key: keys[p] ?? "") : try await OpenRouter.toolModels()
-            guard p == provider else { return }
+            var list: [ModelInfo]
+            switch p {
+            case .anthropic: list = try await Anthropic.models(key: keys[p] ?? "")
+            case .openRouter: list = try await OpenRouter.toolModels()
+            case .aiProxy:
+                guard let account else { return }
+                list = try await OpenRouter.toolModels(base: account.baseURL, key: account.key, service: "AI Proxy")
+                // The Test server's free model calls no tools, so the list leaves it out: offer it for flow tests.
+                if server == .test && !list.contains(where: { $0.id == AIProxy.echoModel }) {
+                    list.insert(ModelInfo(id: AIProxy.echoModel, name: "AI Proxy: Echo (test, free)", acceptsImages: true), at: 0)
+                }
+            }
+            guard p == provider, p != .aiProxy || (server == proxyServer && account == proxyAccount) else { return }
             models = list
             modelError = nil
             if model.isEmpty || (!list.isEmpty && !list.contains(where: { $0.id == model })) { model = Self.defaultModel(list, p) ?? "" }
         } catch {
+            if p == .aiProxy, AIProxy.Failure(error) == .signedOut, account == proxyAccount { proxySignOut(); return }
             if p == provider { modelError = "Couldn't load models: \(error.localizedDescription)" }
         }
     }
@@ -139,7 +209,7 @@ final class AgentSession {
             return ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2", "claude-haiku-5-5"].filter { id in models.contains { $0.id == id } }
         }
         let wanted = ["anthropic/claude-sonnet", "anthropic/claude-opus", "openai/gpt-5", "google/gemini-3"]
-        var out: [String] = []
+        var out: [String] = provider == .aiProxy && proxyServer == .test ? [AIProxy.echoModel] : []
         for prefix in wanted {
             if let m = models.map(\.id).filter({ $0.hasPrefix(prefix) && !$0.contains(":") }).sorted(by: >).first, !out.contains(m) { out.append(m) }
         }
@@ -275,7 +345,8 @@ final class AgentSession {
         if text.isEmpty && !images.isEmpty { text = "Here is a picture." }
         guard !text.isEmpty, !busy else { return false }
         guard let key = apiKey, !key.isEmpty else {
-            entries.append(.init(kind: .error, text: "Add your \(provider.keyName) in Settings first."))
+            entries.append(provider == .aiProxy ? .init(kind: .error, text: "Sign in to AI Proxy in Settings first.", action: .signIn)
+                                                : .init(kind: .error, text: "Add your \(provider.keyName) in Settings first."))
             return false
         }
         guard !model.isEmpty else {
@@ -304,10 +375,11 @@ final class AgentSession {
         }
         busy = true
         let provider = provider
+        let base = provider == .aiProxy ? proxyAccount?.baseURL : nil
         turnChanged = false
         let title = Self.versionTitle(text)
         task = Task { [weak self] in
-            await self?.loop(provider: provider, key: key, design: design)
+            await self?.loop(provider: provider, key: key, base: base, design: design)
             // Each turn that changed the design is a version, so it can be compared or undone.
             if self?.turnChanged == true { await design.saveVersion(named: title, author: "Agent") }
             self?.busy = false
@@ -316,7 +388,8 @@ final class AgentSession {
         return true
     }
 
-    private func loop(provider: Provider, key: String, design: DesignModel) async {
+    /// `base`: the AI Proxy's API (OpenRouter's format at another address).
+    private func loop(provider: Provider, key: String, base: URL?, design: DesignModel) async {
         let studio = design.studio
         if tools.isEmpty {
             tools = Self.openAITools(from: (try? studio.toolsJson()) ?? "[]")
@@ -349,12 +422,19 @@ final class AgentSession {
                 case .anthropic:
                     let m = info(model) ?? ModelInfo(id: model, name: model, acceptsImages: true)
                     message = try await Anthropic.complete(key: key, model: m, system: system, history: history, tools: tools, onThinking: think)
-                case .openRouter:
-                    message = try await OpenRouter.complete(key: key, model: model, price: info(model)?.price,
+                case .openRouter, .aiProxy:
+                    message = try await OpenRouter.complete(base: base ?? OpenRouter.base, service: provider == .aiProxy ? "AI Proxy" : "OpenRouter", key: key, model: model, price: info(model)?.price,
                                                             messages: [["role": "system", "content": system]] + history, tools: tools, onThinking: think)
                 }
             } catch {
-                if !Task.isCancelled { entries.append(.init(kind: .error, text: error.localizedDescription)) }
+                if Task.isCancelled { return }
+                if provider == .aiProxy, let failure = AIProxy.Failure(error) {
+                    // 401: the key was revoked; forget it (if it's still the stored one) so Settings shows Sign in.
+                    if failure == .signedOut, proxyAccount?.key == key { proxySignOut() }
+                    entries.append(.init(kind: .error, text: failure.localizedDescription, action: failure.action))
+                } else {
+                    entries.append(.init(kind: .error, text: error.localizedDescription))
+                }
                 return
             }
             if let id = thinking, let i = entries.lastIndex(where: { $0.id == id }) {
