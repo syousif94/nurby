@@ -29,6 +29,14 @@ targetTemplates:
 targets:
   Nurby:
     templates: [NurbyApp]
+    # Push notifications (AI Proxy tells the device when a reply finished without the app). The Mac app is
+    # signed ad hoc, which can't carry the push entitlement, so only this target has it.
+    settings:
+      base:
+        CODE_SIGN_ENTITLEMENTS: Nurby.entitlements
+        # The rest of Info.plist is generated (INFOPLIST_KEY_…) and merged into this file, which only adds
+        # UIBackgroundModes: remote-notification (Xcode has no INFOPLIST_KEY for it that works here).
+        INFOPLIST_FILE: Nurby-Info.plist
     scheme:
       testTargets: [NurbyTests]
   # Unit tests (Swift Testing), hosted in the iOS app: `xcodebuild test -scheme Nurby -destination 'platform=iOS Simulator,name=…'`.

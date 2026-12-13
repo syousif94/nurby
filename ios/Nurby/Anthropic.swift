@@ -339,8 +339,14 @@ enum Anthropic {
 
 /// Server-sent events over URLSession: each `data:` line's JSON object, in order.
 enum SSE {
-    @MainActor static func events(_ req: URLRequest, service: String, _ handle: @MainActor ([String: Any]) throws -> Void) async throws {
-        let (bytes, resp) = try await URLSession.shared.bytes(for: req)
+    /// `onResponse` gets the response's head before any of the body is read (also for an error status).
+    /// Returns whether the stream ended with `[DONE]` (false: the server closed it without saying so).
+    @discardableResult
+    @MainActor static func events(_ req: URLRequest, session: URLSession = .shared, service: String,
+                                  onResponse: @MainActor (HTTPURLResponse) -> Void = { _ in },
+                                  _ handle: @MainActor ([String: Any]) throws -> Void) async throws -> Bool {
+        let (bytes, resp) = try await session.bytes(for: req)
+        if let http = resp as? HTTPURLResponse { onResponse(http) }
         if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             var body = ""
             for try await line in bytes.lines { body += line + "\n"; if body.count > 8000 { break } }
@@ -352,9 +358,10 @@ enum SSE {
             try Task.checkCancellation()
             guard line.hasPrefix("data:") else { continue }
             let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
-            if payload == "[DONE]" { break }
+            if payload == "[DONE]" { return true }
             guard let obj = try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any] else { continue }
             try handle(obj)
         }
+        return false
     }
 }

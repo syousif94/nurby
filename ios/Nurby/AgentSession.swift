@@ -44,11 +44,27 @@ final class AgentSession {
     private(set) var recentChats: [Chat] = []
     /// Tokens and cost of every model call in this chat so far.
     private(set) var total = Usage()
-    private var chatID = UUID()
+    private(set) var chatID = UUID()
     private var chatDesign = ""
     private var history: [[String: Any]] = []
     private var tools: [[String: Any]] = []
     private var task: Task<Void, Never>?
+
+    // What the agent talks through and writes to (tests swap these for stubs and temporary folders).
+    private let net: URLSession
+    private let pending: AIProxy.PendingStore
+    private let chatsDir: URL
+    /// Returns once the app is in front: a dropped AI Proxy stream is picked up again then.
+    var waitActive: @MainActor () async -> Void = { await AIProxy.waitUntilActive() }
+    var retryDelay: Duration = .seconds(1)
+    /// Called the first time (and each time) a message goes out through AI Proxy: asks to allow notifications.
+    var askNotifications: (@MainActor () -> Void)?
+    /// This device's APNs token (hex), once Apple gave one: registered with AI Proxy for the signed-in account.
+    var deviceToken: String? { didSet { if deviceToken != oldValue { registerDevice() } } }
+    /// The AI Proxy turn that is running: its sign-in, whether a model call is in flight, and that call's job
+    /// once the response's headers named it.
+    private var live: (account: AIProxy.Account, calling: Bool, job: String?)?
+    private var resuming = false
 
     /// Where the model runs. Each provider keeps its own key, model and recent models.
     var provider: Provider = Provider(rawValue: UserDefaults.standard.string(forKey: "provider") ?? "")
@@ -79,6 +95,7 @@ final class AgentSession {
             proxyStatus = nil
             proxyStatusError = nil
             if provider == .aiProxy { models = []; modelError = nil }
+            registerDevice()
         }
     }
     /// The current server's sign-in (key, email, API base URL), from the Keychain.
@@ -93,10 +110,22 @@ final class AgentSession {
         proxyStatus = nil
         proxyStatusError = nil
         if provider == .aiProxy { models = []; modelError = nil }
+        registerDevice()
     }
 
-    /// Deletes the current server's stored key (no server call).
+    /// Tells AI Proxy where to send this account's notifications (at launch, after sign-in, when the token changes).
+    func registerDevice() {
+        guard let token = deviceToken, let account = proxyAccount else { return }
+        let jobs = AIProxy.Jobs(account: account, session: net)
+        Task { try? await jobs.registerDevice(token: token) }
+    }
+
+    /// Deletes the current server's stored key, and stops its notifications to this device.
     func proxySignOut() {
+        if let token = deviceToken, let account = proxyAccount {
+            let jobs = AIProxy.Jobs(account: account, session: net)
+            Task { await jobs.unregisterDevice(token: token) }
+        }
         AIProxy.save(nil, for: proxyServer)
         proxyAccount = nil
         proxyStatus = nil
@@ -219,7 +248,19 @@ final class AgentSession {
     private let maxSteps = 60
     private let maxToolText = 24_000
 
-    init() { loadRecentChats() }
+    /// `proxy` and `model` (tests): an AI Proxy sign-in to use instead of the Keychain's.
+    init(session: URLSession = .shared, pending: AIProxy.PendingStore = .shared, chats: URL? = nil,
+         proxy: AIProxy.Account? = nil, model: String? = nil) {
+        net = session
+        self.pending = pending
+        chatsDir = chats ?? Self.defaultChatsDir
+        if let proxy {
+            provider = .aiProxy
+            proxyAccount = proxy
+            if let model { chosen[.aiProxy] = model }
+        }
+        loadRecentChats()
+    }
 
     func newChat() {
         stop()
@@ -231,10 +272,18 @@ final class AgentSession {
 
     // MARK: Saved chats
 
-    private static var chatsDir: URL {
+    static var defaultChatsDir: URL {
         let dir = URL.applicationSupportDirectory.appending(path: "Chats", directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
+    }
+
+    /// A saved chat by id, if its file is there.
+    func chat(_ id: UUID) -> Chat? {
+        let file = chatsDir.appending(path: "\(id.uuidString).json")
+        guard let obj = (try? Data(contentsOf: file)).flatMap({ try? JSONSerialization.jsonObject(with: $0) }) as? [String: Any] else { return nil }
+        return Chat(id: id, title: obj["title"] as? String ?? "Chat", design: obj["design"] as? String ?? "",
+                    updated: Date(timeIntervalSince1970: obj["updated"] as? Double ?? 0), file: file, cost: Usage(json: obj["usage"])?.cost)
     }
 
     private static let keepChats = 40
@@ -242,7 +291,7 @@ final class AgentSession {
     /// Pick up a saved conversation where it left off (pictures aren't kept, only their mention).
     func open(_ chat: Chat) {
         stop()
-        guard let data = try? Data(contentsOf: chat.file ?? Self.chatsDir.appending(path: "\(chat.id.uuidString).json")),
+        guard let data = try? Data(contentsOf: chat.file ?? chatsDir.appending(path: "\(chat.id.uuidString).json")),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
         entries = (obj["entries"] as? [[String: Any]] ?? []).compactMap { e in
             let text = e["t"] as? String ?? ""
@@ -269,7 +318,8 @@ final class AgentSession {
     }
 
     func delete(_ chat: Chat) {
-        try? FileManager.default.removeItem(at: chat.file ?? Self.chatsDir.appending(path: "\(chat.id.uuidString).json"))
+        try? FileManager.default.removeItem(at: chat.file ?? chatsDir.appending(path: "\(chat.id.uuidString).json"))
+        pending.remove(chat: chat.id)
         if chat.id == chatID { newChat() }
         loadRecentChats()
     }
@@ -302,13 +352,13 @@ final class AgentSession {
         let obj: [String: Any] = ["id": chatID.uuidString, "title": String(first.text.prefix(80)), "design": chatDesign,
                                   "updated": Date().timeIntervalSince1970, "entries": encoded, "history": slim, "usage": total.json]
         if let data = try? JSONSerialization.data(withJSONObject: obj) {
-            try? data.write(to: Self.chatsDir.appending(path: "\(chatID.uuidString).json"), options: .atomic)
+            try? data.write(to: chatsDir.appending(path: "\(chatID.uuidString).json"), options: .atomic)
         }
         loadRecentChats()
     }
 
     private func loadRecentChats() {
-        let urls = (try? FileManager.default.contentsOfDirectory(at: Self.chatsDir, includingPropertiesForKeys: nil)) ?? []
+        let urls = (try? FileManager.default.contentsOfDirectory(at: chatsDir, includingPropertiesForKeys: nil)) ?? []
         var chats: [(Chat, URL)] = []
         for url in urls where url.pathExtension == "json" {
             guard let data = try? Data(contentsOf: url),
@@ -327,6 +377,23 @@ final class AgentSession {
         task?.cancel()
         task = nil
         busy = false
+        // AI Proxy keeps running a background request whose connection is dropped: cancel it there too, so it
+        // stops costing money and never notifies.
+        guard let live else { return }
+        self.live = nil
+        let chat = chatID
+        pending.remove(chat: chat)
+        guard live.calling else { return }
+        let jobs = AIProxy.Jobs(account: live.account, session: net)
+        Task {
+            if let job = live.job {
+                await jobs.cancel(job)
+            } else {
+                // Stopped before the response's headers named the job: find it by the chat.
+                try? await Task.sleep(for: .seconds(1))
+                await jobs.cancelRunning(ref: chat.uuidString)
+            }
+        }
     }
 
     /// Whether the agent's current turn changed the design.
@@ -373,31 +440,78 @@ final class AgentSession {
             }
             history.append(["role": "user", "content": parts])
         }
-        busy = true
-        let provider = provider
-        let base = provider == .aiProxy ? proxyAccount?.baseURL : nil
-        turnChanged = false
-        let title = Self.versionTitle(text)
-        task = Task { [weak self] in
-            await self?.loop(provider: provider, key: key, base: base, design: design)
-            // Each turn that changed the design is a version, so it can be compared or undone.
-            if self?.turnChanged == true { await design.saveVersion(named: title, author: "Agent") }
-            self?.busy = false
-            self?.saveChat()
+        if provider == .aiProxy {
+            askNotifications?()
+            // A reply this chat was still waiting for is left behind by the new message.
+            if let stale = pending.step(chat: chatID), let account = proxyAccount {
+                pending.remove(chat: chatID)
+                let jobs = AIProxy.Jobs(account: account, session: net)
+                Task { await jobs.ack(stale.job) }
+            }
         }
+        let turn = Turn(provider: provider, key: key, account: provider == .aiProxy ? proxyAccount : nil, server: proxyServer, model: model)
+        run(turn, design: design, title: Self.versionTitle(text))
         return true
     }
 
-    /// `base`: the AI Proxy's API (OpenRouter's format at another address).
-    private func loop(provider: Provider, key: String, base: URL?, design: DesignModel) async {
+    /// One turn's model: the provider, its key and model, and for AI Proxy the sign-in and server.
+    private struct Turn {
+        let provider: Provider
+        let key: String
+        var account: AIProxy.Account? = nil
+        var server: AIProxy.Server = .live
+        let model: String
+        /// Set when the chat's design couldn't be opened: its name. The reply is shown, tools aren't run.
+        var missingDesign: String? = nil
+    }
+
+    /// Where a turn's first step gets its reply.
+    private enum Start {
+        /// A new model call.
+        case fresh
+        /// An AI Proxy background request that was already sent: read its stored reply.
+        case job(String)
+        /// The reply is already the last message of the history: go on with its tool calls.
+        case saved
+    }
+
+    private func run(_ turn: Turn, design: DesignModel, title: String, from start: Start = .fresh) {
+        busy = true
+        turnChanged = false
+        live = turn.account.map { (account: $0, calling: false, job: nil) }
+        task = Task { [weak self] in
+            await self?.loop(turn, design: design, start: start)
+            // Each turn that changed the design is a version, so it can be compared or undone.
+            if self?.turnChanged == true { await design.saveVersion(named: title, author: "Agent") }
+            // A stopped turn already gave up `busy` (and another may have started since).
+            if !Task.isCancelled {
+                self?.busy = false
+                self?.live = nil
+            }
+            self?.saveChat()
+        }
+    }
+
+    /// What AI Proxy's notification for this chat is titled: the design's name, else how the chat began.
+    private var notificationTitle: String {
+        if !chatDesign.isEmpty, chatDesign != "New design" { return chatDesign }
+        let first = entries.first(where: { if case .user = $0.kind { true } else { false } })?.text ?? ""
+        return first.isEmpty ? "Nurby" : Self.versionTitle(first)
+    }
+
+    private func loop(_ turn: Turn, design: DesignModel, start: Start = .fresh) async {
+        let provider = turn.provider, key = turn.key, model = turn.model
         let studio = design.studio
         if tools.isEmpty {
             tools = Self.openAITools(from: (try? studio.toolsJson()) ?? "[]")
         }
         let system = Self.systemPrompt(studio.instructions())
+        var start = start
         for _ in 0..<maxSteps {
             if Task.isCancelled { return }
-            let message: [String: Any]
+            let from = start
+            start = .fresh
+            var message: [String: Any] = [:]
             // The model's thinking streams into one row per call, opened by its first piece.
             var thinking: UUID?
             let think: @MainActor (String) -> Void = { [weak self] piece in
@@ -417,17 +531,79 @@ final class AgentSession {
                     if entries[i].text.isEmpty { entries.remove(at: i) }
                 }
             }
+            // AI Proxy: the call is a background request. Its job is written down the moment the response's
+            // headers arrive, with the chat saved as it was sent, so the step can be picked up after anything.
+            let chat = chatID
+            var job: String?
+            var call: AIProxy.Call?
+            if let account = turn.account {
+                if case .fresh = from {
+                    if design.name != "New design" || chatDesign.isEmpty { chatDesign = design.name }
+                    saveChat()
+                }
+                let count = history.count
+                call = AIProxy.Call(title: notificationTitle, ref: chat.uuidString, onJob: { [weak self] id in
+                    guard let self else { return }
+                    job = id
+                    self.pending.save(.init(job: id, chat: chat, server: turn.server, design: self.chatDesign, model: model, count: count))
+                    self.live?.job = id
+                }, onRestart: { [weak self] in
+                    // The reply is read again from its start: drop the thinking shown so far.
+                    guard let self, let id = thinking else { return }
+                    self.entries.removeAll { $0.id == id }
+                    thinking = nil
+                }, waitActive: waitActive, retryDelay: retryDelay)
+                live = (account, true, nil)
+            }
             do {
-                switch provider {
-                case .anthropic:
+                switch (provider, from) {
+                case (_, .saved):
+                    message = history.last ?? [:]
+                case (.aiProxy, .job(let id)):
+                    guard let account = turn.account, let call else { return }
+                    job = id
+                    live?.job = id
+                    message = try await OpenRouter.reattach(base: account.baseURL, key: key, job: id, price: info(model)?.price, call: call,
+                                                            session: net, onThinking: think)
+                case (.anthropic, _):
                     let m = info(model) ?? ModelInfo(id: model, name: model, acceptsImages: true)
                     message = try await Anthropic.complete(key: key, model: m, system: system, history: history, tools: tools, onThinking: think)
-                case .openRouter, .aiProxy:
-                    message = try await OpenRouter.complete(base: base ?? OpenRouter.base, service: provider == .aiProxy ? "AI Proxy" : "OpenRouter", key: key, model: model, price: info(model)?.price,
-                                                            messages: [["role": "system", "content": system]] + history, tools: tools, onThinking: think)
+                case (.openRouter, _):
+                    message = try await OpenRouter.complete(key: key, model: model, price: info(model)?.price,
+                                                            messages: [["role": "system", "content": system]] + history, tools: tools, session: net, onThinking: think)
+                case (.aiProxy, _):
+                    guard let account = turn.account, let call else { return }
+                    let began = Date()
+                    do {
+                        message = try await OpenRouter.complete(base: account.baseURL, service: "AI Proxy", key: key, model: model, price: info(model)?.price,
+                                                                messages: [["role": "system", "content": system]] + history, tools: tools,
+                                                                background: call, session: net, onThinking: think)
+                    } catch {
+                        // The connection went before the headers came (the app was left right after sending): the
+                        // server may be running the call all the same. Sending it again would bill twice, so look
+                        // for it by the chat and read that.
+                        guard job == nil, AIProxy.isTransport(error), !Task.isCancelled,
+                              let found = await sentJob(account, chat: chat, since: began) else { throw error }
+                        call.onJob(found)
+                        message = try await OpenRouter.reattach(base: account.baseURL, key: key, job: found, price: info(model)?.price, call: call,
+                                                                session: net, onThinking: think)
+                    }
                 }
             } catch {
                 if Task.isCancelled { return }
+                live?.calling = false
+                live?.job = nil
+                if error is AIProxy.Detached {
+                    // The step stays pending: it is picked up the next time the app comes to the front.
+                    entries.append(.init(kind: .error, text: error.localizedDescription))
+                    return
+                }
+                // The server answered with an error: this call is over. Acknowledged, so it doesn't notify too.
+                if let job, let account = turn.account {
+                    pending.remove(job: job, chat: chat)
+                    let jobs = AIProxy.Jobs(account: account, session: net)
+                    Task { await jobs.ack(job) }
+                }
                 if provider == .aiProxy, let failure = AIProxy.Failure(error) {
                     // 401: the key was revoked; forget it (if it's still the stored one) so Settings shows Sign in.
                     if failure == .signedOut, proxyAccount?.key == key { proxySignOut() }
@@ -442,20 +618,41 @@ final class AgentSession {
                 entries[i].text = entries[i].text.trimmingCharacters(in: .whitespacesAndNewlines)
             }
             if Task.isCancelled { return }
-            let usage = message["_usage"] as? Usage
-            if let usage { add(usage) }
-            var kept: [String: Any] = ["role": "assistant", "content": message["content"] ?? NSNull()]
-            if let raw = message["_anthropic"] { kept["_anthropic"] = raw }
             let calls = message["tool_calls"] as? [[String: Any]] ?? []
-            if !calls.isEmpty { kept["tool_calls"] = calls }
-            history.append(kept)
-            if let text = message["content"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                entries.append(.init(kind: .agent, text: text, usage: usage))
+            var stepUsage: Usage?
+            if case .saved = from {
+                // Already in the history and the transcript (and counted): only its tool calls are left.
+            } else {
+                let usage = message["_usage"] as? Usage
+                if let usage { add(usage) }
+                var kept: [String: Any] = ["role": "assistant", "content": message["content"] ?? NSNull()]
+                if let raw = message["_anthropic"] { kept["_anthropic"] = raw }
+                if !calls.isEmpty { kept["tool_calls"] = calls }
+                history.append(kept)
+                // No reply text: the step's cost goes on its first tool call.
+                var replied = false
+                if let text = message["content"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    entries.append(.init(kind: .agent, text: text, usage: usage))
+                    replied = true
+                }
+                stepUsage = replied ? nil : usage
             }
-            // No reply text: the step's cost goes on its first tool call.
-            let replied = (message["content"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-            var stepUsage = replied ? nil : usage
+            // The whole reply is here: save it, forget the pending step and tell the server not to notify.
+            if let account = turn.account {
+                live?.calling = false
+                live?.job = nil
+                saveChat()
+                pending.remove(chat: chat)
+                if let job {
+                    let jobs = AIProxy.Jobs(account: account, session: net)
+                    Task { await jobs.ack(job) }
+                }
+            }
             if calls.isEmpty { return }
+            if let name = turn.missingDesign {
+                entries.append(.init(kind: .error, text: "The design \"\(name)\" isn't on this device any more, so the agent stopped here."))
+                return
+            }
 
             var changed = false
             var shots: [UIImage] = []
@@ -500,6 +697,161 @@ final class AgentSession {
             if changed { turnChanged = true; await design.refresh() }
         }
         entries.append(.init(kind: .error, text: "Stopped after \(maxSteps) steps. Say “continue” to keep going."))
+    }
+
+    // MARK: AI Proxy background requests
+
+    /// The job of a call whose connection was lost before the response's headers: the chat's newest unseen
+    /// job, if the server started one since `since`. Nil when it never got the request.
+    private func sentJob(_ account: AIProxy.Account, chat: UUID, since: Date) async -> String? {
+        let jobs = AIProxy.Jobs(account: account, session: net)
+        for attempt in 0..<3 {
+            await waitActive()
+            if Task.isCancelled { return nil }
+            if let list = try? await jobs.unseen(ref: chat.uuidString) {
+                // A minute's slack for clocks that disagree.
+                return list.first { $0.status != "cancelled" && ($0.created_at ?? 0) >= since.timeIntervalSince1970 - 60 }?.id
+            }
+            try? await Task.sleep(for: retryDelay * (attempt + 1))
+        }
+        return nil
+    }
+
+    /// Opens the chat's design if it isn't the one that is open. False when it can't be found or opened.
+    private func openDesign(_ name: String, in design: DesignModel) async -> Bool {
+        if design.name == name { return true }
+        guard let saved = DesignModel.savedDesigns().first(where: { $0.name == name }) else { return false }
+        return await design.open(saved.url)
+    }
+
+    /// Picks up an AI Proxy model call that was sent and never finished here (the app was closed or suspended):
+    /// at launch, when the app comes to the front, and from a notification. Opens that chat, reads the stored
+    /// reply, and carries on with its tool calls and the next steps. A failed call shows its error; one that
+    /// was cancelled or has expired is dropped. `only`: just this chat's.
+    /// True when a chat was opened (the caller shows the studio).
+    @discardableResult
+    func resumePending(design: DesignModel, chat only: UUID? = nil) async -> Bool {
+        guard !busy, !resuming else { return false }
+        resuming = true
+        defer { resuming = false }
+        for step in pending.all() where only == nil || step.chat == only {
+            guard let account = step.server == proxyServer ? proxyAccount : AIProxy.account(step.server), let chat = chat(step.chat) else {
+                pending.remove(chat: step.chat)   // signed out, or the chat was deleted
+                continue
+            }
+            let jobs = AIProxy.Jobs(account: account, session: net)
+            let job: AIProxy.Job?
+            do {
+                job = try await jobs.status(step.job)
+            } catch {
+                if AIProxy.Failure(error) == .signedOut {
+                    pending.remove(chat: step.chat)
+                    if account == proxyAccount { proxySignOut() }
+                }
+                continue   // offline or the server is down: it stays for next time
+            }
+            guard !busy else { return false }   // a message was sent meanwhile
+            guard let job, job.status != "cancelled" else {
+                pending.remove(chat: step.chat)
+                continue
+            }
+            // Another design would have to be opened over a sketch that is being drawn: wait until it is closed.
+            if design.sketch != nil, design.name != step.design { continue }
+            open(chat)
+            // The chat's file already has the reply (saved in the background, or just before the app was closed).
+            let saved = history.count > step.count && history.last?["role"] as? String == "assistant"
+            if job.status == "failed", !saved {
+                let failure = AIProxy.Failure(status: job.http_status, detail: job.error)
+                if failure == .signedOut, account == proxyAccount { proxySignOut() }
+                entries.append(.init(kind: .error, text: failure?.localizedDescription ?? job.error ?? "AI Proxy couldn't finish this request.", action: failure?.action))
+                pending.remove(chat: step.chat)
+                saveChat()
+                await jobs.ack(job.id)
+                return true
+            }
+            var turn = Turn(provider: .aiProxy, key: account.key, account: account, server: step.server, model: step.model)
+            if !(await openDesign(step.design, in: design)) { turn.missingDesign = step.design }
+            guard !busy, chatID == step.chat else { return false }
+            if saved { Task { await jobs.ack(step.job) } }
+            let first = entries.first(where: { if case .user = $0.kind { true } else { false } })?.text ?? chat.title
+            run(turn, design: design, title: Self.versionTitle(first), from: saved ? .saved : .job(step.job))
+            return true
+        }
+        return false
+    }
+
+    /// A notification for `ref` (a chat's id) was tapped: opens that chat, picking its reply up if it is still
+    /// pending. `job`: the notification's job, taken up when nothing on disk knows it (the app was closed
+    /// before the response's headers came). True when the chat is open.
+    func openChat(ref: String, job: String?, design: DesignModel) async -> Bool {
+        guard let id = UUID(uuidString: ref) else { return false }
+        if busy { return chatID == id }
+        if let job, pending.step(chat: id) == nil { await adopt(job, chat: id) }
+        if await resumePending(design: design, chat: id) { return true }
+        guard !busy, let chat = chat(id) else { return false }
+        if chatID != id { open(chat) }
+        _ = await openDesign(chat.design, in: design)
+        return true
+    }
+
+    /// Makes a pending step for a job this device has no record of, when the chat is waiting for a reply.
+    private func adopt(_ job: String, chat id: UUID) async {
+        guard let account = proxyAccount, let chat = chat(id),
+              let history = Self.read(chat.file)?["history"] as? [[String: Any]],
+              ["user", "tool"].contains(history.last?["role"] as? String ?? ""),
+              let found = try? await AIProxy.Jobs(account: account, session: net).status(job), found.ref == id.uuidString else { return }
+        pending.save(.init(job: job, chat: id, server: proxyServer, design: chat.design, model: found.model ?? model, count: history.count))
+    }
+
+    private static func read(_ file: URL?) -> [String: Any]? {
+        file.flatMap { try? Data(contentsOf: $0) }.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+    }
+
+    /// Shows the chat again from its file, after a reply was saved into it in the background.
+    func reload(chat id: UUID) {
+        guard !busy, chatID == id, let chat = chat(id) else { return }
+        open(chat)
+    }
+
+    /// A notification came while the app is in the background: reads the finished reply from the server and
+    /// saves it into the chat's file (history, transcript, cost), so it is there before the app is opened.
+    /// Tools aren't run here; a reply with tool calls keeps its pending step, and `resumePending` runs them
+    /// when the app is in front. True when a reply was saved.
+    static func storeReply(job: String, pending: AIProxy.PendingStore = .shared, chats: URL = defaultChatsDir, session: URLSession = .shared,
+                           account: (AIProxy.Server) -> AIProxy.Account? = AIProxy.account) async -> Bool {
+        guard let step = pending.step(job: job), let account = account(step.server) else { return false }
+        let file = chats.appending(path: "\(step.chat.uuidString).json")
+        guard var obj = read(file), var history = obj["history"] as? [[String: Any]], history.count == step.count else { return false }
+        // One try, without waiting for the app to be in front: there are only seconds of background time.
+        let call = AIProxy.Call(title: "", ref: step.chat.uuidString, waitActive: {}, attempts: 1)
+        guard let message = try? await OpenRouter.reattach(base: account.baseURL, key: account.key, job: job, price: nil, call: call, session: session) else { return false }
+        // The app may have come to the front and finished the step itself meanwhile.
+        guard pending.step(chat: step.chat)?.job == job, (read(file)?["history"] as? [[String: Any]])?.count == step.count else { return false }
+        let calls = message["tool_calls"] as? [[String: Any]] ?? []
+        var kept: [String: Any] = ["role": "assistant", "content": message["content"] ?? NSNull()]
+        if !calls.isEmpty { kept["tool_calls"] = calls }
+        history.append(kept)
+        obj["history"] = history
+        let usage = message["_usage"] as? Usage
+        if let text = message["content"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            var entry: [String: Any] = ["k": "agent", "t": text]
+            if let usage { entry["u"] = usage.json }
+            obj["entries"] = (obj["entries"] as? [[String: Any]] ?? []) + [entry]
+        }
+        if let usage {
+            var total = Usage(json: obj["usage"]) ?? Usage()
+            total.input += usage.input
+            total.output += usage.output
+            total.cacheRead += usage.cacheRead
+            total.cacheWrite += usage.cacheWrite
+            if let c = usage.cost { total.cost = (total.cost ?? 0) + c }
+            obj["usage"] = total.json
+        }
+        obj["updated"] = Date().timeIntervalSince1970
+        guard let data = try? JSONSerialization.data(withJSONObject: obj), (try? data.write(to: file, options: .atomic)) != nil else { return false }
+        if calls.isEmpty { pending.remove(job: job, chat: step.chat) }
+        await AIProxy.Jobs(account: account, session: session).ack(job)
+        return true
     }
 
     private func add(_ u: Usage) {

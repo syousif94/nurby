@@ -16,7 +16,7 @@ enum AIProxy {
 
     /// Which proxy the app uses (Settings › Developer). Each keeps its own stored account, so switching
     /// back and forth doesn't sign out.
-    enum Server: String, CaseIterable, Identifiable, Sendable {
+    enum Server: String, CaseIterable, Identifiable, Sendable, Codable {
         case live, test
 
         var id: String { rawValue }

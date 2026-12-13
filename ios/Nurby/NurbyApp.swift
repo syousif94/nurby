@@ -2,6 +2,8 @@ import SwiftUI
 
 @main
 struct NurbyApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+
     var body: some Scene {
         WindowGroup {
             RootView()
@@ -16,6 +18,8 @@ struct RootView: View {
     @State private var agent = AgentSession()
     @State private var inStudio = false
     @State private var showSettings = false
+    @State private var push = AIProxyPush.shared
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         // The studio slides in over the start page like a navigation push (and back out),
@@ -38,6 +42,8 @@ struct RootView: View {
         }
         .sheet(isPresented: $showSettings) { SettingsView(agent: agent) }
         .task {
+            agent.askNotifications = { AIProxyPush.shared.askPermission() }
+            push.agent = agent
             if ProcessInfo.processInfo.arguments.contains("-NurbyDemo") {
                 await design.newDesign()
                 await design.buildDemo()
@@ -46,6 +52,25 @@ struct RootView: View {
                 await design.restore()
                 inStudio = true
             }
+            await resume()
+        }
+        // AI Proxy finishes a model call without the app: pick the reply up when the app is back.
+        .onChange(of: scenePhase) { if scenePhase == .active { Task { await resume() } } }
+        .onChange(of: push.arrivals) { Task { await resume() } }
+        .onChange(of: push.opened) { Task { await resume() } }
+    }
+
+    /// Opens the chat of a tapped notification, or carries on a turn whose model call finished on the server
+    /// while the app was away.
+    private func resume() async {
+        if let target = push.opened {
+            push.opened = nil
+            if await agent.openChat(ref: target.ref, job: target.job, design: design) {
+                showSettings = false
+                withAnimation(.push) { inStudio = true }
+            }
+        } else if await agent.resumePending(design: design) {
+            withAnimation(.push) { inStudio = true }
         }
     }
 }

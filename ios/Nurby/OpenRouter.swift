@@ -63,8 +63,11 @@ enum OpenRouter {
     }
 
     /// One streamed chat completion. `messages` and `tools` are OpenAI-format JSON objects. `onThinking` gets
-    /// each piece of the model's reasoning, for models that share it.
+    /// each piece of the model's reasoning, for models that share it. `background` (AI Proxy only) sends it as a
+    /// background request: once the job id is known, a lost connection reattaches to the job's stream instead
+    /// of failing (and never sends the POST again, which would bill twice).
     @MainActor static func complete(base: URL = base, service: String = "OpenRouter", key: String, model: String, price: Price?, messages: [[String: Any]], tools: [[String: Any]],
+                                    background: AIProxy.Call? = nil, session: URLSession = .shared,
                                     onThinking: @MainActor (String) -> Void = { _ in }) async throws -> [String: Any] {
         var req = URLRequest(url: base.appending(path: "chat/completions"))
         req.httpMethod = "POST"
@@ -72,6 +75,7 @@ enum OpenRouter {
         req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("Nurby", forHTTPHeaderField: "X-Title")
+        for (name, value) in background?.headers ?? [:] { req.setValue(value, forHTTPHeaderField: name) }
         // Keys starting with "_" are the app's own notes (e.g. Claude API content blocks), not OpenAI fields.
         let clean = messages.map { $0.filter { !$0.key.hasPrefix("_") } }
         // `usage.include` makes OpenRouter report what the call cost (in the last chunk).
@@ -79,15 +83,65 @@ enum OpenRouter {
         if !tools.isEmpty { body["tools"] = tools }
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
 
+        var reply = Reply()
+        var job: String?
+        do {
+            let done = try await SSE.events(req, session: session, service: service, onResponse: { http in
+                guard let background, let id = http.value(forHTTPHeaderField: AIProxy.jobHeader), !id.isEmpty else { return }
+                job = id
+                background.onJob(id)
+            }) { chunk in try reply.feed(chunk, service: service, onThinking: onThinking) }
+            // Closed without `[DONE]`: the connection went away quietly. The job has the whole reply.
+            if !done, let job, let background {
+                return try await reattach(base: base, service: service, key: key, job: job, price: price, call: background, session: session, onThinking: onThinking)
+            }
+        } catch {
+            guard let job, let background, AIProxy.isTransport(error), !Task.isCancelled else { throw error }
+            return try await reattach(base: base, service: service, key: key, job: job, price: price, call: background, session: session, onThinking: onThinking)
+        }
+        return try reply.message(service: service, price: price)
+    }
+
+    /// The reply of an AI Proxy background request, read from `GET jobs/{id}/stream`: the same SSE from its
+    /// first byte (live while the call still runs), into a clean accumulator. A connection that fails is tried
+    /// again once the app is active; `AIProxy.Detached` after several failures in a row (the reply stays stored).
+    @MainActor static func reattach(base: URL, service: String = "AI Proxy", key: String, job: String, price: Price?, call: AIProxy.Call,
+                                    session: URLSession = .shared, onThinking: @MainActor (String) -> Void = { _ in }) async throws -> [String: Any] {
+        var req = URLRequest(url: base.appending(path: "jobs/\(job)/stream"))
+        req.timeoutInterval = 300
+        req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        var failures = 0
+        while true {
+            await call.waitActive()
+            try Task.checkCancellation()
+            call.onRestart()
+            var reply = Reply()
+            do {
+                try await SSE.events(req, session: session, service: service, onResponse: { _ in failures = 0 }) { chunk in
+                    try reply.feed(chunk, service: service, onThinking: onThinking)
+                }
+                return try reply.message(service: service, price: price)
+            } catch {
+                guard AIProxy.isTransport(error), !Task.isCancelled else { throw error }
+                failures += 1
+                if failures >= call.attempts { throw AIProxy.Detached() }
+                try await Task.sleep(for: call.retryDelay * (1 << min(failures - 1, 3)))
+            }
+        }
+    }
+
+    /// One reply, put together from its stream's chunks.
+    struct Reply {
         var text = ""
         var calls: [Int: [String: Any]] = [:]
-        var usageObj: [String: Any]?
-        try await SSE.events(req, service: service) { chunk in
+        var usage: [String: Any]?
+
+        @MainActor mutating func feed(_ chunk: [String: Any], service: String, onThinking: @MainActor (String) -> Void) throws {
             if let err = chunk["error"] as? [String: Any] {
                 let msg = err["message"] as? String ?? "\(service) error"
                 throw APIError(message: msg, status: err["code"] as? Int, detail: msg)
             }
-            if let u = chunk["usage"] as? [String: Any] { usageObj = u }
+            if let u = chunk["usage"] as? [String: Any] { usage = u }
             guard let delta = (chunk["choices"] as? [[String: Any]])?.first?["delta"] as? [String: Any] else { return }
             if let r = delta["reasoning"] as? String, !r.isEmpty { onThinking(r) }
             if let c = delta["content"] as? String { text += c }
@@ -105,17 +159,21 @@ enum OpenRouter {
                 calls[i] = call
             }
         }
-        var out: [String: Any] = ["role": "assistant", "content": text.isEmpty ? NSNull() : text]
-        let list: [[String: Any]] = calls.keys.sorted().compactMap { i in
-            guard var c = calls[i] else { return nil }
-            if c["id"] == nil { c["id"] = UUID().uuidString }
-            if var fn = c["function"] as? [String: Any], (fn["arguments"] as? String ?? "").isEmpty { fn["arguments"] = "{}"; c["function"] = fn }
-            return c
+
+        /// The assistant message (OpenAI format), with the call's `_usage`.
+        func message(service: String, price: Price?) throws -> [String: Any] {
+            var out: [String: Any] = ["role": "assistant", "content": text.isEmpty ? NSNull() : text]
+            let list: [[String: Any]] = calls.keys.sorted().compactMap { i in
+                guard var c = calls[i] else { return nil }
+                if c["id"] == nil { c["id"] = UUID().uuidString }
+                if var fn = c["function"] as? [String: Any], (fn["arguments"] as? String ?? "").isEmpty { fn["arguments"] = "{}"; c["function"] = fn }
+                return c
+            }
+            if !list.isEmpty { out["tool_calls"] = list }
+            if text.isEmpty && list.isEmpty && usage == nil { throw APIError(message: "\(service) returned no answer") }
+            out["_usage"] = OpenRouter.usage(usage ?? [:], price: price)
+            return out
         }
-        if !list.isEmpty { out["tool_calls"] = list }
-        if text.isEmpty && list.isEmpty && usageObj == nil { throw APIError(message: "\(service) returned no answer") }
-        out["_usage"] = usage(usageObj ?? [:], price: price)
-        return out
     }
 
     /// The call's tokens; the cost OpenRouter reports, else priced from the model list.

@@ -71,7 +71,7 @@ The agent accepts pictures (OpenAI multipart content, JPEG ≤1568 px): pen mark
 snapshots, photos and image files, shown as thumbnails in the composer and the transcript.
 Tapping a feature row opens its panel in the sidebar; while editing, the faces the feature made are
 tinted blue (`DesignModel.focus` → `affected`, from topology names).
-Agent chats are saved to Application Support/Chats/*.json after each turn (pictures dropped); an empty
+Agent chats are saved to Application Support/Chats/*.json after each turn (and at each step with AI Proxy; pictures dropped); an empty
 chat lists recent chats above the input, the header has history / new chat / settings.
 The last design is remembered by file name (the app container path changes on reinstall/update).
 Feature editing: double-tap or "Edit…" on an extrude/revolve/fillet/chamfer/shell row loads
@@ -182,5 +182,22 @@ Manage account (`AIProxyManageView`: `/manage` in a WKWebView with a Bearer head
 close) and Sign out (deletes the key). Errors: 401 signs out (error row with "Sign in"), 402 / 429 show the message with "Manage account"
 (`Entry.action`). Settings › Developer › "AI Proxy server: Live / Test" (TEST badge by the provider); Test offers the free `aiproxy/echo`
 model (no tools: the agent just shows its reply). Unit tests: `NurbyTests` (Swift Testing, `xcodebuild test -scheme Nurby`).
+AI Proxy background requests (`AIProxyJobs.swift`, `AIProxyPush.swift`; contract's "Background requests"): every model call sent through
+AI Proxy (never the Claude API or the user's own OpenRouter key) carries `X-AIProxy-Background: 1`, `-Title` (design name, else the chat's first
+line, percent-encoded) and `-Ref` (the chat id), so the server finishes it without the app. Each step first saves the chat (the history up to
+the call), and when the response's headers arrive writes a `PendingStep` (job, chat, server, design, model, history count) to
+Application Support/AIProxy/Pending/<chat>.json. Whole reply read: chat saved, step removed, `POST jobs/{id}/ack`. Connection lost once the
+job is known: never a second POST; `OpenRouter.reattach` reads `GET jobs/{id}/stream` from the start into a clean `Reply` (the thinking row is
+dropped first, `Call.onRestart`), waiting while the app is in the background, six tries in a row before `AIProxy.Detached` (the step stays
+pending). Lost before the headers: the chat's newest unseen job is looked up (`jobs?ref=&unseen=1`) and read instead. Stop sends
+`DELETE jobs/{id}`. `AgentSession.resumePending` (launch, scene active, a notification; `RootView.resume`) checks `GET jobs/{id}`: done/running
+opens the chat and its design, reads the reply and carries on with the tool calls and next steps; failed shows the error row; cancelled / 404
+drops it; a chat file with more history than the step's count already has the reply (`Start.saved`: only its tool calls run). Notifications
+(iPhone/iPad only; the Mac app is ad hoc signed, so it never registers): `Nurby.entitlements` (`aps-environment`), `Nurby-Info.plist`
+(`UIBackgroundModes: remote-notification`, merged with the generated plist), `AppDelegate`; the token goes to `POST devices` at launch, after
+sign-in and on a server switch, `DELETE devices/{token}` on sign-out; permission is asked the first time a message is sent with AI Proxy. A tap
+opens the chat (`aiproxy.ref`) and resumes; in front, no banner for the chat whose turn is running; delivered in the background,
+`AgentSession.storeReply` saves the reply into the chat's file (tools are not run there; they run on return). Tests: `AIProxyBackgroundTests`
+(a URLProtocol stub, never the real hosts).
 Not yet: arcs in the touch sketcher,
 voice input, a Metal/wgpu viewport, the 60 fps / 50-feature gate on an iPad.
