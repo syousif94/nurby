@@ -22,10 +22,10 @@ struct SettingsView: View {
                     Picker("Provider", selection: $agent.provider) {
                         ForEach(Provider.allCases) { Text($0.title).tag($0) }
                     }
-                    .pickerStyle(.segmented)
+                    .pickerStyle(.menu)
                 } header: {
                     HStack(spacing: 6) {
-                        Text("Provider")
+                        Text("Agent")
                         if agent.provider == .aiProxy && agent.proxyServer == .test { AIProxyTestBadge() }
                     }
                 } footer: {
@@ -70,17 +70,18 @@ struct SettingsView: View {
                     ForEach(filtered) { m in
                         Button { agent.model = m.id } label: {
                             HStack {
-                                VStack(alignment: .leading, spacing: 2) {
+                                VStack(alignment: .leading, spacing: 3) {
                                     Text(m.name).foregroundStyle(.primary)
-                                    Text(m.id).font(.caption).foregroundStyle(.secondary)
+                                    Text(m.id).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                                    if let price = m.price { PriceTag(price: price).padding(.top, 1) }
                                 }
-                                Spacer()
-                                if let price = m.price {
-                                    Text(price.label).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                                }
+                                Spacer(minLength: 8)
                                 if agent.model == m.id { Image(systemName: "checkmark").foregroundStyle(Theme.accent) }
                             }
+                            .padding(.vertical, 2)
+                            .contentShape(.rect)
                         }
+                        .buttonStyle(.plain)
                     }
                 } header: {
                     Text(agent.model.isEmpty ? "Model" : "Model · \(agent.model)")
@@ -210,6 +211,42 @@ struct SettingsView: View {
                 status = error.localizedDescription
             }
             checking = false
+        }
+    }
+}
+
+/// A model's price on its own line: "$3 in · $15 out  per M tokens", or a green Free.
+/// (Same view in Traces' and Nurby's SettingsView; keep the two in step.)
+struct PriceTag: View {
+    let price: Price
+
+    var body: some View {
+        if price.input == 0 && price.output == 0 {
+            Text("Free").font(.caption2.weight(.semibold)).foregroundStyle(.green)
+                .padding(.horizontal, 7).padding(.vertical, 2)
+                .background(.green.opacity(0.15), in: .capsule)
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) { amounts; Text("per M tokens").foregroundStyle(.tertiary) }
+                amounts
+            }
+            .font(.caption.monospacedDigit())
+            .lineLimit(1)
+        }
+    }
+
+    private var amounts: some View {
+        HStack(spacing: 6) {
+            part(price.input, "in")
+            Text("·").foregroundStyle(.tertiary)
+            part(price.output, "out")
+        }
+    }
+
+    private func part(_ v: Double, _ what: String) -> some View {
+        HStack(spacing: 3) {
+            Text(Price.money(v)).fontWeight(.semibold).foregroundStyle(.primary.opacity(0.75))
+            Text(what).foregroundStyle(.secondary)
         }
     }
 }

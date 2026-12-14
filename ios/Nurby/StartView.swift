@@ -146,6 +146,8 @@ struct StartView: View {
                         .contextMenu {
                             Button("Open", systemImage: "arrow.up.forward.app") { openDesign(d) }
                             Button("Rename…", systemImage: "pencil") { newName = d.name; renaming = d }
+                            ShareLink(item: d.url) { Label("Share…", systemImage: "square.and.arrow.up") }
+                            Divider()
                             Button("Delete", systemImage: "trash", role: .destructive) { deleting = d }
                         }
                 }
