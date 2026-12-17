@@ -84,8 +84,11 @@ struct StudioView: View {
     private var editing: Bool { design.sketch != nil || panel != nil }
     /// Panels along the bottom, side by side: the window is taller than it is wide.
     private var docked: Bool { layoutSize.height > layoutSize.width }
-    /// Typing with the panels along the bottom: the keyboard takes the room, so the tools step aside.
-    private var typingDocked: Bool { docked && keyboardUp }
+    /// How far the canvas slides up while typing, so its middle is the middle of what the keyboard
+    /// (and the panels along the bottom) leave open. It moves rather than resizes: the 3D view would zoom.
+    private var keyboardLift: CGFloat {
+        keyboardUp ? max((insets.bottom - (dockVisible > 0 ? toolsBand : 0)) / 2, 0) : 0
+    }
     /// Narrowest and widest either bottom panel can be dragged to, as shares of the screen width.
     /// On a small screen the panels' contents need most of its width, so each is nearly a page
     /// (the next one peeking in); on a larger one two sit side by side.
@@ -149,6 +152,8 @@ struct StudioView: View {
             }
             .padding(.leading, -reserved)
             .padding(.top, -reservedBottom)
+            .offset(y: -keyboardLift)   // inside ignoresSafeArea, so the view keeps its full size
+            .animation(.easeOut(duration: 0.25), value: keyboardLift)
             .ignoresSafeArea()
 
             if let sketch = design.sketch {
@@ -176,6 +181,8 @@ struct StudioView: View {
                 }
                 .padding(.leading, -reserved)
                 .padding(.top, -reservedBottom)
+                .offset(y: -keyboardLift)   // inside ignoresSafeArea, so the view keeps its full size
+                .animation(.easeOut(duration: 0.25), value: keyboardLift)
                 .ignoresSafeArea()
             }
 
@@ -213,10 +220,10 @@ struct StudioView: View {
                     .padding(.bottom, 14 + dockVisible)
                     .simultaneousGesture(toolsDrag, isEnabled: docked)
                     .onChange(of: toolsDragging) { _, on in if !on { releaseTools() } }
-                    // While typing to the agent the keyboard takes the room the tools had.
-                    .opacity(typingDocked ? 0 : 1)
-                    .allowsHitTesting(!typingDocked)
-                    .animation(.easeOut(duration: 0.2), value: typingDocked)
+                    // While typing to the agent the tools step aside.
+                    .opacity(keyboardUp ? 0 : 1)
+                    .allowsHitTesting(!keyboardUp)
+                    .animation(.easeOut(duration: 0.2), value: keyboardUp)
                 }
                 .frame(maxWidth: .infinity)
                 if !docked { Color.clear.frame(width: max(sidebarWidth + margin * 2 - sidebarOffset - insets.trailing, 0)) }
@@ -320,7 +327,6 @@ struct StudioView: View {
     /// The strip over the keyboard: a Done button on a light blur of what is behind it.
     private var keyboardDone: some View {
         HStack {
-            Spacer()
             Button(action: dismissKeyboard) {
                 Label("Done", systemImage: "keyboard.chevron.compact.down")
                     .font(.subheadline.weight(.semibold))
@@ -329,6 +335,7 @@ struct StudioView: View {
             .tint(.primary)
             .glassEffect(.regular.interactive(), in: .capsule)
             .accessibilityLabel("Hide keyboard")
+            Spacer()   // on the left, clear of the agent's send button
         }
         .padding(.horizontal, margin + cameraStrip)
         .padding(.vertical, 6)
@@ -655,9 +662,9 @@ struct StudioView: View {
         VStack {
             Spacer()
             Capsule()
-                .fill(.white.opacity(!typingDocked && dockVisible > 0 ? 0.55 : 0))
+                .fill(.white.opacity(!keyboardUp && dockVisible > 0 ? 0.55 : 0))
                 .frame(width: 36, height: 3)
-                .animation(.easeOut(duration: 0.2), value: typingDocked)
+                .animation(.easeOut(duration: 0.2), value: keyboardUp)
                 .blendMode(.difference)
                 .padding(.bottom, 14 + dockVisible + 56 + 8)   // the tools are 56 tall
         }
