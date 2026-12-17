@@ -122,27 +122,34 @@ struct ChooserRow: View {
     }
 }
 
-/// A control in a bar: its icon over its name. `on` tints it (the tool in use, or the main action).
+/// A control in a bar: its icon over its name. `on` tints it and puts a circle
+/// behind the icon (the tool in use, or the main action); pressing it does the same.
 struct BarLabel: View {
     let name: String
     let symbol: String
     var on = false
     var color: Color = .primary
+    @Environment(\.barPressed) private var pressed
     var body: some View {
-        VStack(spacing: 1) {
-            Image(systemName: symbol).font(.system(size: 18)).frame(height: 25)
+        VStack(spacing: 0) {
+            Image(systemName: symbol).font(.system(size: 17)).frame(width: 33, height: 33)
+                .background(on || pressed ? Theme.accent.opacity(0.18) : .clear, in: .circle)
             Text(name).font(.system(size: 10, weight: .medium)).lineLimit(1)
         }
         .fixedSize()
         .padding(.horizontal, 6)
-        .frame(minWidth: 44).frame(height: 46)
+        .frame(minWidth: 44).frame(height: 48)
         .foregroundStyle(on ? Theme.accent : color)
-        .background(on ? Theme.accent.opacity(0.16) : .clear, in: .rect(cornerRadius: 16))
         .contentShape(.rect)
     }
 }
 
-/// A tool button in a bar: tinted while pressed, dimmed while disabled (a custom style loses the
+extension EnvironmentValues {
+    /// The bar button this label is in is pressed (`OpButtonStyle`).
+    @Entry var barPressed = false
+}
+
+/// A tool button in a bar: circled while pressed, dimmed while disabled (a custom style loses the
 /// system's dimming, so it is done here).
 struct OpButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View { OpButtonBody(configuration: configuration) }
@@ -153,7 +160,7 @@ struct OpButtonStyle: ButtonStyle {
         var body: some View {
             configuration.label
                 .opacity(enabled ? 1 : 0.35)
-                .background(configuration.isPressed ? Theme.accent.opacity(0.15) : .clear, in: .rect(cornerRadius: 16))
+                .environment(\.barPressed, configuration.isPressed)
         }
     }
 }

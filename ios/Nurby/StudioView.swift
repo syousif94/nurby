@@ -229,8 +229,9 @@ struct StudioView: View {
                 if !docked { Color.clear.frame(width: max(sidebarWidth + margin * 2 - sidebarOffset - insets.trailing, 0)) }
             }
             // Docked (upright), the side insets are only the camera's strip up top: the tools run
-            // along the bottom under it, edge to edge.
-            .ignoresSafeArea(.container, edges: docked ? .horizontal : [])
+            // along the bottom under it, edge to edge. Beside the sidebar they sit right at the
+            // bottom of the screen, in the home indicator's strip.
+            .ignoresSafeArea(.container, edges: docked ? .horizontal : .bottom)
 
             if docked { toolsGrip }
 
