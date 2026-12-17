@@ -53,6 +53,8 @@ struct StudioView: View {
     @State private var dockPage: Int? = 1
     /// The axis a drag on the tools locked to (only up/down resizes the bottom panels).
     @State private var toolsAxis: Axis?
+    /// A drag on the tools is under way; resets by itself if the system takes the touch away.
+    @GestureState private var toolsDragging = false
     /// The bottom panels are paging sideways: a pill above the tools shows they drag up and down.
     @State private var keyboardUp = false
     /// Where the keyboard last said it would be (screen coordinates).
@@ -185,12 +187,11 @@ struct StudioView: View {
                         if narrow && sidebarAway { sidebarButton }
                         HStack(alignment: .bottom, spacing: 10) {
                             if let sketch = design.sketch {
-                                SketchBar(design: design, sketch: sketch, controller: sketcher,
+                                SketchBar(design: design, sketch: sketch, controller: sketcher, blocked: toolsAxis == .vertical,
                                           cancel: { leaveSketch() }, extrude: extrudeFromSketch)
                             } else {
                                 // A resize that starts on a tool doesn't run it when the finger lifts.
-                                OperationsBar(design: design, feature: { k in if toolsAxis != .vertical { open(k, editing: nil) } }) { prompt in
-                                    guard toolsAxis != .vertical else { return }
+                                OperationsBar(design: design, blocked: toolsAxis == .vertical, feature: { open($0, editing: nil) }) { prompt in
                                     draft = prompt
                                     reveal()
                                     withAnimation { dockPage = 2 }
@@ -211,6 +212,7 @@ struct StudioView: View {
                     .padding(.horizontal, margin)
                     .padding(.bottom, 14 + dockVisible)
                     .simultaneousGesture(toolsDrag, isEnabled: docked)
+                    .onChange(of: toolsDragging) { _, on in if !on { releaseTools() } }
                     // While typing to the agent the keyboard takes the room the tools had.
                     .opacity(typingDocked ? 0 : 1)
                     .allowsHitTesting(!typingDocked)
@@ -680,15 +682,25 @@ struct StudioView: View {
     /// to the tools' own scrolling, and taps to their buttons).
     private var toolsDrag: some Gesture {
         DragGesture(minimumDistance: 8, coordinateSpace: .global)
+            .updating($toolsDragging) { _, on, _ in on = true }
             .onChanged { v in
                 if toolsAxis == nil { toolsAxis = abs(v.translation.height) > abs(v.translation.width) ? .vertical : .horizontal }
                 if toolsAxis == .vertical { dockResize(v) }
             }
             .onEnded { v in
                 if toolsAxis == .vertical { dockSettle(v) }
-                // Let go after the tool under the finger has seen the lift (and stayed disabled).
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { toolsAxis = nil }
             }
+    }
+
+    /// The drag on the tools ended, or the system took it away without `onEnded`: let go after the
+    /// tool under the finger has seen the lift (and stayed blocked).
+    private func releaseTools() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+            guard !toolsDragging else { return }
+            toolsAxis = nil
+            dockStart = nil
+            if dockDrag != 0 { withAnimation(.spring(duration: 0.35)) { dockDrag = 0 } }
+        }
     }
 
     private var dockDragGesture: some Gesture {
