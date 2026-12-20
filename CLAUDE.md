@@ -207,5 +207,7 @@ launch argument picks Test). Web search: with Nurby AI and OpenRouter every call
 a "web search · 2 searches $0.014" row that opens to the pages (`url_citation` annotations). Chat list: an empty chat and an open one are two
 pages that slide (`AgentPanel.chatList` / `transcript`); typing on the list filters it (`Chat.matches`: title and what was said); a deleted
 design's chats are deleted (`DesignModel.onDelete`).
+Agent panel layout: the pages fill the glass panel; the header's two button groups (back + "Chat"; cost, new chat, settings) and the
+composer each float on their own glass (`safeAreaInset` top and bottom), so the chat scrolls under both to the panel's edges. Traces' panel is the same.
 Not yet: arcs in the touch sketcher,
 voice input, a Metal/wgpu viewport, the 60 fps / 50-feature gate on an iPad.

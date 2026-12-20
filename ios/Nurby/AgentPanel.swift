@@ -22,39 +22,43 @@ struct AgentPanel<Footer: View>: View {
     @State private var managing = false
 
     var body: some View {
-        VStack(spacing: 10) {
+        Group {
             if collapsed {
-                if agent.hasKey {
-                    footer.padding(.trailing, cameraClearance)
-                } else {
-                    Button(action: openSettings) {
-                        Label(agent.provider == .aiProxy ? "Sign in to Nurby AI for the agent" : "Add an API key for the agent", systemImage: "key.horizontal")
-                            .font(.subheadline.weight(.medium)).frame(maxWidth: .infinity, minHeight: 36)
+                Group {
+                    if agent.hasKey {
+                        footer
+                    } else {
+                        Button(action: openSettings) {
+                            Label(agent.provider == .aiProxy ? "Sign in to Nurby AI for the agent" : "Add an API key for the agent", systemImage: "key.horizontal")
+                                .font(.subheadline.weight(.medium)).frame(maxWidth: .infinity, minHeight: 36)
+                        }
+                        .tint(Theme.agent)
                     }
-                    .tint(Theme.agent)
-                    .padding(.trailing, cameraClearance)
                 }
+                .padding(.trailing, cameraClearance)
+                .padding(12)
             } else if !agent.hasKey {
                 // The intro scrolls under the header, from the panel's top edge down.
-                connect.padding(.trailing, cameraClearance).padding(-12).overlay(alignment: .top) { header }
+                connect.padding(.trailing, cameraClearance).overlay(alignment: .top) { header.padding(12) }
             } else {
-            header
-            // The list of chats and a chat are two pages: opening one pushes it in from the right, back
-            // slides the list in again from the left.
-            ZStack {
-                if agent.entries.isEmpty {
-                    chatList.transition(.move(edge: .leading).combined(with: .opacity))
-                } else {
-                    transcript.transition(.move(edge: .trailing).combined(with: .opacity))
+                // The list of chats and a chat are two pages: opening one pushes it in from the right, back
+                // slides the list in again from the left. Both fill the panel: the header's buttons and the
+                // message box float over them on glass, and what is said scrolls under both to the panel's edges.
+                ZStack {
+                    if agent.entries.isEmpty {
+                        chatList.transition(.move(edge: .leading).combined(with: .opacity))
+                    } else {
+                        transcript.transition(.move(edge: .trailing).combined(with: .opacity))
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .animation(.snappy(duration: 0.3), value: agent.entries.isEmpty)
+                .safeAreaInset(edge: .top, spacing: 0) { header.padding(.horizontal, 12).padding(.top, 12).padding(.bottom, 4) }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    footer.padding(.trailing, cameraClearance).padding(.horizontal, 12).padding(.bottom, 12).padding(.top, 4)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .clipped()
-            .animation(.snappy(duration: 0.3), value: agent.entries.isEmpty)
-            footer.padding(.trailing, cameraClearance)
-            }
         }
-        .padding(12)
         .clipShape(.rect(cornerRadius: Theme.panelRadius, style: .continuous))
         .glassEffect(in: .rect(cornerRadius: Theme.panelRadius))
         .sheet(isPresented: $managing, onDismiss: { Task { await agent.refreshProxyStatus() } }) {
@@ -74,11 +78,10 @@ struct AgentPanel<Footer: View>: View {
                 if !searching { welcome }
                 recents.padding(.top, 6)
             }
-            .padding(.horizontal, 4)
+            .padding(.horizontal, 16).padding(.vertical, 8)
             .frame(maxWidth: .infinity, minHeight: 0, alignment: .leading)
         }
         .defaultScrollAnchor(.bottom)
-        .modifier(MoreBelowRule())
     }
 
     private var transcript: some View {
@@ -91,7 +94,7 @@ struct AgentPanel<Footer: View>: View {
                             .id("busy")
                     }
                 }
-                .padding(.horizontal, 4)
+                .padding(.horizontal, 16).padding(.vertical, 8)
                 .frame(maxWidth: .infinity, minHeight: 0, alignment: .leading)
             }
             .defaultScrollAnchor(.bottom)
@@ -106,7 +109,6 @@ struct AgentPanel<Footer: View>: View {
             .onChange(of: agent.entries.last?.live == true ? agent.entries.last?.text.count : nil) {
                 if let id = agent.entries.last?.id { proxy.scrollTo(id, anchor: .bottom) }
             }
-            .modifier(MoreBelowRule())
         }
     }
 
@@ -115,22 +117,30 @@ struct AgentPanel<Footer: View>: View {
     private var header: some View {
         let inChat = agent.hasKey && !agent.entries.isEmpty
         return HStack(spacing: 8) {
-            if inChat {
-                // A turn is stopped with the composer's button first, not by leaving.
-                Button(action: agent.newChat) { HeaderIcon(symbol: "chevron.left") }
-                    .accessibilityLabel("All chats")
-                    .disabled(agent.busy)
+            HStack(spacing: 2) {
+                if inChat {
+                    // A turn is stopped with the composer's button first, not by leaving.
+                    Button(action: agent.newChat) { HeaderIcon(symbol: "chevron.left") }
+                        .accessibilityLabel("All chats")
+                        .disabled(agent.busy)
+                }
+                Text("Chat").font(.headline).padding(.leading, inChat ? 4 : 12).padding(.trailing, 12)
             }
-            Text("Chat").font(.headline).padding(.leading, inChat ? 2 : 6)
+            .frame(minHeight: 34)
+            .padding(4)
+            .glassEffect(in: .capsule)
             Spacer(minLength: 4)
-            if agent.total.promptTokens > 0 { chatCost }
-            if inChat {
-                Button(action: agent.newChat) { HeaderIcon(symbol: "square.and.pencil") }
-                    .accessibilityLabel("New chat")
+            HStack(spacing: 6) {
+                if agent.total.promptTokens > 0 { chatCost }
+                if inChat {
+                    Button(action: agent.newChat) { HeaderIcon(symbol: "square.and.pencil") }
+                        .accessibilityLabel("New chat")
+                }
+                Button(action: openSettings) { HeaderIcon(symbol: "gearshape") }.accessibilityLabel("Settings")
             }
-            Button(action: openSettings) { HeaderIcon(symbol: "gearshape") }.accessibilityLabel("Settings")
+            .padding(4)
+            .glassEffect(in: .capsule)
         }
-        .frame(minHeight: 34)
         .tint(.primary)
     }
 
@@ -427,24 +437,5 @@ struct AgentPanel<Footer: View>: View {
     /// What one model call cost: "$0.012 · 18.2k in · 640 out".
     private func usageLine(_ u: Usage) -> some View {
         Text(u.label).font(.caption2.monospacedDigit()).foregroundStyle(.tertiary).lineLimit(1)
-    }
-}
-
-/// A hairline along a scroll view's bottom edge, shown while there is more below (it isn't
-/// scrolled to the end), so the list reads as separate from what sits under it.
-private struct MoreBelowRule: ViewModifier {
-    @State private var moreBelow = false
-
-    func body(content: Content) -> some View {
-        content
-            .onScrollGeometryChange(for: Bool.self) { g in
-                g.contentOffset.y + g.containerSize.height < g.contentSize.height + g.contentInsets.bottom - 2
-            } action: { _, more in moreBelow = more }
-            .overlay(alignment: .bottom) {
-                Divider()
-                    .opacity(moreBelow ? 1 : 0)
-                    .animation(.easeOut(duration: 0.15), value: moreBelow)
-                    .allowsHitTesting(false)
-            }
     }
 }
