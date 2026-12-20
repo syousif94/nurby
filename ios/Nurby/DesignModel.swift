@@ -945,13 +945,18 @@ final class DesignModel {
         }
     }
 
+    /// A design's file got a new name (old, new): what is kept by design name, the agent's chats, follows.
+    var onRename: ((String, String) -> Void)?
+
     /// Rename the open design's file.
     func rename(to newName: String) async {
         let clean = newName.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "/", with: "-")
         guard !clean.isEmpty, clean != name else { return }
         let old = path
+        let oldName = name
         let dest = Self.freeURL(base: clean)
         if await run("file.save_as", ["path": dest.path]), let old, old != dest.path {
+            onRename?(oldName, dest.deletingPathExtension().lastPathComponent)
             Self.moveVersions(from: URL(filePath: old), to: dest)
             versionsFor = nil
             loadVersions()
@@ -972,6 +977,7 @@ final class DesignModel {
         Self.moveVersions(from: saved.url, to: dest)
         try? FileManager.default.removeItem(atPath: saved.url.path + ".bak")
         try? FileManager.default.moveItem(at: Thumbnails.url(for: saved.url), to: Thumbnails.url(for: dest))
+        onRename?(saved.name, dest.deletingPathExtension().lastPathComponent)
     }
 
     /// Duplicate the open design and switch to the copy.

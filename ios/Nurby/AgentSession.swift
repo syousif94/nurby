@@ -288,6 +288,20 @@ final class AgentSession {
 
     private static let keepChats = 40
 
+    /// The saved chats of one design (by its name), newest first: what its chat list shows.
+    func chats(for design: String) -> [Chat] { recentChats.filter { $0.design == design } }
+
+    /// A design's file was renamed: its chats follow it.
+    func designRenamed(from old: String, to new: String) {
+        for chat in recentChats where chat.design == old {
+            guard let file = chat.file, var obj = Self.read(file) else { continue }
+            obj["design"] = new
+            if let data = try? JSONSerialization.data(withJSONObject: obj) { try? data.write(to: file, options: .atomic) }
+        }
+        if chatDesign == old { chatDesign = new }
+        loadRecentChats()
+    }
+
     /// Pick up a saved conversation where it left off (pictures aren't kept, only their mention).
     func open(_ chat: Chat) {
         stop()
@@ -487,6 +501,8 @@ final class AgentSession {
             if !Task.isCancelled {
                 self?.busy = false
                 self?.live = nil
+                // A new design got its file (and name) with the turn's first change: the chat is that design's.
+                if design.name != "New design" { self?.chatDesign = design.name }
             }
             self?.saveChat()
         }

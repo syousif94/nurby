@@ -84,27 +84,30 @@ struct AgentPanel<Footer: View>: View {
         }
     }
 
-    /// Just the chat controls: new chat (and the cost) on the left, history and settings on the right.
+    /// This design's saved chats, newest first.
+    private var chats: [AgentSession.Chat] { agent.chats(for: design.name) }
+
+    /// "Chat", with a back chevron to the design's list of chats while one is open; the cost, new
+    /// chat and settings on the right. An empty chat is the list, so it has neither button.
     private var header: some View {
-        HStack(spacing: 10) {
-            if agent.hasKey {
+        let inChat = agent.hasKey && !agent.entries.isEmpty
+        return HStack(spacing: 8) {
+            if inChat {
+                // A turn is stopped with the composer's button first, not by leaving.
+                Button(action: agent.newChat) { HeaderIcon(symbol: "chevron.left") }
+                    .accessibilityLabel("All chats")
+                    .disabled(agent.busy)
+            }
+            Text("Chat").font(.headline).padding(.leading, inChat ? 2 : 6)
+            Spacer(minLength: 4)
+            if agent.total.promptTokens > 0 { chatCost }
+            if inChat {
                 Button(action: agent.newChat) { HeaderIcon(symbol: "square.and.pencil") }
                     .accessibilityLabel("New chat")
-                    .disabled(agent.entries.isEmpty)
-            }
-            if agent.total.promptTokens > 0 { chatCost }
-            Spacer(minLength: 4)
-            if agent.hasKey {
-                Menu {
-                    if agent.recentChats.isEmpty { Text("No saved chats yet") }
-                    ForEach(agent.recentChats.prefix(12)) { c in
-                        Button { agent.open(c) } label: { Text(c.title); Text(subtitle(c)) }
-                    }
-                } label: { HeaderIcon(symbol: "clock.arrow.circlepath") }
-                .accessibilityLabel("Chat history")
             }
             Button(action: openSettings) { HeaderIcon(symbol: "gearshape") }.accessibilityLabel("Settings")
         }
+        .frame(minHeight: 34)
         .tint(.primary)
     }
 
@@ -170,10 +173,10 @@ struct AgentPanel<Footer: View>: View {
         .padding(.top, 4)
     }
 
-    /// Above the input on an empty chat: the last few chats to pick up, or example prompts.
+    /// Above the input on an empty chat: this design's chats to pick up, or example prompts.
     @ViewBuilder private var recents: some View {
         VStack(alignment: .leading, spacing: 2) {
-            if agent.recentChats.isEmpty {
+            if chats.isEmpty {
                 Text("Try").font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, 8).padding(.bottom, 2)
                 ForEach(Self.examples, id: \.self) { ex in
                     Button { draft = ex; focus() } label: {
@@ -185,8 +188,8 @@ struct AgentPanel<Footer: View>: View {
                     .padding(.vertical, 2)
                 }
             } else {
-                Text("Recent chats").font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, 8).padding(.bottom, 2)
-                ForEach(agent.recentChats.prefix(4)) { c in
+                Text("Chats").font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, 8).padding(.bottom, 2)
+                ForEach(chats) { c in
                     Button { agent.open(c) } label: {
                         HStack(spacing: 10) {
                             Image(systemName: "bubble.left").font(.system(size: 14)).foregroundStyle(.secondary).frame(width: 20)
@@ -211,8 +214,7 @@ struct AgentPanel<Footer: View>: View {
 
     private func subtitle(_ c: AgentSession.Chat) -> String {
         let when = c.updated.formatted(.relative(presentation: .named))
-        let cost = c.cost.map { " · " + Usage.dollars($0) } ?? ""
-        return (c.design.isEmpty ? when : "\(c.design) · \(when)") + cost
+        return when + (c.cost.map { " · " + Usage.dollars($0) } ?? "")
     }
 
     static var examples: [String] { [

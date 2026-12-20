@@ -230,8 +230,10 @@ struct StudioView: View {
             }
             // Docked (upright), the side insets are only the camera's strip up top: the tools run
             // along the bottom under it, edge to edge. Beside the sidebar they sit right at the
-            // bottom of the screen, in the home indicator's strip.
-            .ignoresSafeArea(.container, edges: docked ? .horizontal : .bottom)
+            // bottom of the screen, in the home indicator's strip, and run to the left edge: a
+            // left inset there is the Duo's strip for a camera that sits at its top (or on the
+            // other side), never down by the tools.
+            .ignoresSafeArea(.container, edges: docked ? .horizontal : [.leading, .bottom])
 
             if docked { toolsGrip }
 
