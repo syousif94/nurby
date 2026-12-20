@@ -60,14 +60,6 @@ struct StudioView: View {
     @State private var keyboardUp = false
     /// Where the keyboard last said it would be (screen coordinates).
     @State private var keyboardFrame: CGRect = .zero
-    /// The bottom panels' widths as shares of the screen width, each within `dockLimits`. Both
-    /// fit across by default; wider, the row scrolls sideways.
-    @AppStorage("dockSelectedFraction") private var selectedWidth = 0.45
-    @AppStorage("dockEditorFraction") private var editorWidth = 0.45
-    @AppStorage("dockAgentFraction") private var agentWidth = 0.45
-    @State private var columnStart: (left: Double, right: Double)?
-    /// The gap between bottom panels being dragged (0: Selected | editor, 1: editor | agent).
-    @State private var columnDrag: Int?
     /// The selection beside the tools (panels along the bottom) is open to its list; it opens
     /// again for each new selection.
     @State private var selectionExpanded = true
@@ -91,24 +83,18 @@ struct StudioView: View {
         keyboardUp ? max((insets.bottom - (dockVisible > 0 ? toolsBand : 0)) / 2, 0) : 0
     }
     /// Narrowest and widest either bottom panel can be dragged to, as shares of the screen width.
-    /// On a small screen the panels' contents need most of its width, so each is nearly a page
-    /// (the next one peeking in); on a larger one two sit side by side.
-    private var dockLimits: ClosedRange<Double> { narrow ? 0.8...0.95 : 0.4...0.7 }
-    /// The space between the bottom panels (and their drag handle).
+    /// The space between the bottom panels.
     private let dockGap: CGFloat = 16
-    /// A bottom panel's share of the screen width (0 selected, 1 editor, 2 agent), within the limits.
-    private func dockShareOf(_ i: Int) -> Double {
-        min(max([selectedWidth, editorWidth, agentWidth][i], dockLimits.lowerBound), dockLimits.upperBound)
-    }
     /// On a small screen the dock's row starts with a Selected panel that is always there; on a
     /// larger one the selection sits beside the tools instead.
     private var dockSelected: Bool { narrow }
     /// The whole width, past the side insets (the dock ignores them).
     private var fullWidth: CGFloat { screen.width + insets.leading + insets.trailing }
     /// A bottom panel's width in points. On a small screen each takes nearly the whole width, with
-    /// just a sliver of its neighbours showing (`dockPeek`); on a larger one, its share (`dockShareOf`).
+    /// just a sliver of its neighbours showing (`dockPeek`); on a larger one the editor and agent
+    /// share the width, side by side. Not resizable.
     private func dockWidth(_ i: Int) -> CGFloat {
-        narrow ? max((fullWidth - (dockPeek + dockGap) * 2).rounded(), 200) : (screen.width * dockShareOf(i)).rounded()
+        narrow ? max((fullWidth - (dockPeek + dockGap) * 2).rounded(), 200) : max(((fullWidth - margin * 2 - dockGap) / 2).rounded(.down), 200)
     }
     private let dockPeek: CGFloat = 10
     /// Scrolls the bottom panels' row to a panel (0 Selected, 1 editor, 2 agent), where `DockPaging` rests it.
@@ -565,8 +551,6 @@ struct StudioView: View {
                     }
                     editor.frame(width: dockWidth(1), height: dockHeight).id(1)
                     dockAgent.frame(width: dockWidth(2), height: dockHeight).id(2)
-                        // Wide screens only: there the two share the width, and the gap moves it between them.
-                        .overlay(alignment: .leading) { if !narrow { columnGap(1).offset(x: -dockGap) } }
                 }
                 .scrollTargetLayout()
                 .padding(.horizontal, margin)
@@ -576,7 +560,6 @@ struct StudioView: View {
             // last, which go to the row's ends.
             .scrollTargetBehavior(DockPaging(frames: dockFrames, centred: narrow, inset: margin))
             .scrollPosition($dockScroll)
-            .scrollDisabled(columnDrag != nil)
             .scrollClipDisabled()   // keep the glass shadows
             // …but only above and below: panels scrolled off the sides stay clipped. Glass drawn
             // past a scroll view's sides doesn't follow the studio's slide in and out (it stays
@@ -596,40 +579,6 @@ struct StudioView: View {
         .overlay(alignment: .bottom) {
             if dockOffset > 0 { dockHandle }   // pull them back up from the bottom edge
         }
-    }
-
-    /// The gap between two bottom panels: drag sideways to move width from one to the other
-    /// (a pill shows while held), each kept between its limits.
-    private func columnGap(_ index: Int) -> some View {
-        Color.clear
-            .frame(width: dockGap)
-            .frame(maxHeight: .infinity)
-            .overlay {
-                Capsule().fill(.primary.opacity(columnDrag == index ? 0.35 : 0))
-                    .frame(width: 4, height: 44)
-                    .animation(.easeOut(duration: 0.15), value: columnDrag)
-            }
-            .contentShape(.rect.inset(by: -8))
-            .highPriorityGesture(DragGesture(minimumDistance: 4, coordinateSpace: .global)
-                .onChanged { v in
-                    guard screen.width > 0 else { return }
-                    if columnDrag == nil {
-                        columnDrag = index
-                        columnStart = (dockShareOf(index), dockShareOf(index + 1))
-                        Haptics.grab()
-                    }
-                    guard let start = columnStart else { return }
-                    let lim = dockLimits
-                    // How far the gap may move (in shares of the screen): neither panel past the limits.
-                    let lo = max(lim.lowerBound - start.left, start.right - lim.upperBound)
-                    let hi = max(min(lim.upperBound - start.left, start.right - lim.lowerBound), lo)
-                    let was = (index == 0 ? selectedWidth : editorWidth) - start.left
-                    let d = Haptics.clamp(Double(v.translation.width / screen.width), lo, hi, was: was)
-                    if index == 0 { selectedWidth = start.left + d; editorWidth = start.right - d }
-                    else { editorWidth = start.left + d; agentWidth = start.right - d }
-                }
-                .onEnded { _ in columnDrag = nil; columnStart = nil })
-            .accessibilityLabel("Resize panels")
     }
 
     /// On a small screen, the first bottom panel, always there: what is selected in the view,
