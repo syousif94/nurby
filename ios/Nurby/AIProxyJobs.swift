@@ -40,7 +40,7 @@ extension AIProxy {
 
     /// The connection to a background request couldn't be made again. The reply is still on the server.
     struct Detached: LocalizedError {
-        var errorDescription: String? { "Lost the connection to AI Proxy. The reply is kept, and Nurby picks it up when it is back online." }
+        var errorDescription: String? { "Lost the connection to Nurby AI. The reply is kept, and Nurby picks it up when it is back online." }
     }
 
     /// A connection that failed or dropped, as opposed to an answer from the server or a cancelled task.
@@ -148,7 +148,7 @@ extension AIProxy {
                 let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
                 let msg = (obj?["error"] as? [String: Any])?["message"] as? String
                 if let f = Failure(status: code, detail: msg) { throw f }
-                throw OpenRouter.APIError(message: "AI Proxy \(code): \(msg ?? "")", status: code, detail: msg)
+                throw OpenRouter.APIError(message: "Nurby AI \(code): \(msg ?? "")", status: code, detail: msg)
             }
             struct Wrapper: Decodable { let data: Job }
             return try JSONDecoder().decode(Wrapper.self, from: data).data
@@ -200,7 +200,7 @@ extension AIProxy {
             if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
                 let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
                 let msg = (obj?["error"] as? [String: Any])?["message"] as? String
-                throw OpenRouter.APIError(message: "AI Proxy \(http.statusCode): \(msg ?? "")", status: http.statusCode, detail: msg)
+                throw OpenRouter.APIError(message: "Nurby AI \(http.statusCode): \(msg ?? "")", status: http.statusCode, detail: msg)
             }
         }
 

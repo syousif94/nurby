@@ -947,6 +947,8 @@ final class DesignModel {
 
     /// A design's file got a new name (old, new): what is kept by design name, the agent's chats, follows.
     var onRename: ((String, String) -> Void)?
+    /// A design's file was deleted (its name): its chats go too.
+    var onDelete: ((String) -> Void)?
 
     /// Rename the open design's file.
     func rename(to newName: String) async {
@@ -993,6 +995,7 @@ final class DesignModel {
         try? FileManager.default.removeItem(atPath: url.path + ".bak")
         try? FileManager.default.removeItem(at: Self.versionsDir(for: url))
         Thumbnails.remove(for: url)
+        onDelete?(url.deletingPathExtension().lastPathComponent)
     }
 
     /// A design's versions follow it when it is renamed.

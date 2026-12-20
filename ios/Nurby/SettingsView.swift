@@ -24,15 +24,13 @@ struct SettingsView: View {
                     }
                     .pickerStyle(.menu)
                 } header: {
-                    HStack(spacing: 6) {
-                        Text("Agent")
-                        if agent.provider == .aiProxy && agent.proxyServer == .test { AIProxyTestBadge() }
-                    }
+                    Text("Agent")
                 } footer: {
                     switch agent.provider {
-                    case .aiProxy: Text("Claude and other models, paid by card and billed daily. Sign in with your email; no API key needed.")
-                    case .openRouter: Text("My OpenRouter key: any model that can call tools, billed to your OpenRouter account.")
-                    case .anthropic: Text("Claude models, straight from Anthropic, billed to your Claude Console account.")
+                    case .aiProxy: Text("Nurby AI is the easy way: sign in with your email, no API keys. Claude, GPT, Gemini and the rest on one bill, paid by card with a daily limit you set. The agent keeps working when you leave the app and a notification tells you when it is done. It can search the web.")
+                    case .openRouter: Text("Your own OpenRouter key: any model that can call tools, billed to your OpenRouter account. It can search the web (about $0.007 a search, on the same bill).")
+                    case .anthropic: Text("Your own Anthropic key: Claude models, straight from Anthropic, billed to your Claude Console account.")
+                    case .openAI: Text("Your own OpenAI key: GPT models, straight from OpenAI, billed to your OpenAI account.")
                     }
                 }
 
@@ -60,9 +58,9 @@ struct SettingsView: View {
 
                 Section {
                     if agent.provider == .aiProxy && !agent.hasKey {
-                        Text("Sign in to see the models AI Proxy offers.").foregroundStyle(.secondary).font(.footnote)
-                    } else if agent.provider == .anthropic && !agent.hasKey {
-                        Text("Add a key to see the Claude models it can use.").foregroundStyle(.secondary).font(.footnote)
+                        Text("Sign in to see the models Nurby AI offers.").foregroundStyle(.secondary).font(.footnote)
+                    } else if (agent.provider == .anthropic || agent.provider == .openAI) && !agent.hasKey {
+                        Text("Add a key to see the models it can use.").foregroundStyle(.secondary).font(.footnote)
                     } else if agent.models.isEmpty && agent.modelError == nil {
                         HStack { ProgressView(); Text("Loading models…").foregroundStyle(.secondary) }
                     }
@@ -89,21 +87,12 @@ struct SettingsView: View {
                     if agent.provider == .openRouter {
                         Text("Only models that can call tools are listed; the agent needs tools to build geometry. Prices are dollars per million input / output tokens, from OpenRouter.")
                     } else if agent.provider == .aiProxy {
-                        Text("Only models that can call tools are listed; Claude models are the anthropic/… ones. Prices are dollars per million input / output tokens, from AI Proxy."
-                             + (agent.proxyServer == .test ? " aiproxy/echo (Test only) repeats your message back for free and builds nothing." : ""))
+                        Text("Only models that can call tools are listed; Claude models are the anthropic/… ones. Prices are dollars per million input / output tokens, from Nurby AI.")
+                    } else if agent.provider == .openAI {
+                        Text("OpenAI's list has no prices, so chats on these models show tokens, not dollars.")
                     } else {
                         Text("Prices are dollars per million input / output tokens, at Anthropic's list rates.")
                     }
-                }
-
-                Section {
-                    Picker("AI Proxy server", selection: $agent.proxyServer) {
-                        ForEach(AIProxy.Server.allCases) { Text($0.title).tag($0) }
-                    }
-                } header: {
-                    Text("Developer")
-                } footer: {
-                    Text("Test is AI Proxy's development server: Stripe test mode and separate accounts. Emails ending in @example.com sign in with code 000000, and the free aiproxy/echo model repeats your message. Each server keeps its own sign-in.")
                 }
             }
             .searchable(text: $search, prompt: "Search models")
@@ -156,13 +145,13 @@ struct SettingsView: View {
             }
         } header: {
             HStack(spacing: 6) {
-                Text("AI Proxy account")
-                if agent.proxyServer == .test { AIProxyTestBadge() }
+                Text("Nurby AI account")
+                if agent.proxyServer == .test { AIProxyTestBadge() }   // only with the `-aiproxyTest` launch argument
             }
         } footer: {
             Text(agent.proxyAccount == nil
                  ? "Sign in by email and add a card; you're billed daily for what the agent uses, up to a daily limit you set."
-                 : "Card, receipts, daily limit and usage are in Manage account. Sign out forgets this device's key for the \(agent.proxyServer.title) server.")
+                 : "Card, receipts, daily limit and usage are in Manage account. Sign out forgets this device's key.")
         }
     }
 
@@ -201,7 +190,7 @@ struct SettingsView: View {
         checking = true
         Task {
             do {
-                let result = provider == .anthropic ? try await Anthropic.checkKey(k) : try await OpenRouter.checkKey(k)
+                let result = provider == .anthropic ? try await Anthropic.checkKey(k) : provider == .openAI ? try await OpenRouter.checkOpenAIKey(k) : try await OpenRouter.checkKey(k)
                 guard provider == agent.provider else { checking = false; return }
                 status = result
                 agent.apiKey = k

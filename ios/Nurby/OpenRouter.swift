@@ -5,6 +5,31 @@ import Foundation
 /// base URL (`{host}/api/v1`) and key.
 enum OpenRouter {
     static let base = URL(string: "https://openrouter.ai/api/v1")!
+    /// OpenAI's own API speaks the same Chat Completions format (`complete(openAI: true)`).
+    static let openAIBase = URL(string: "https://api.openai.com/v1")!
+    /// OpenRouter's server tool: the model decides when to search, OpenRouter runs it. Exa, so each
+    /// search has one known price (`Usage.searchPrice`).
+    static var webSearchTool: [String: Any] { ["type": "openrouter:web_search", "parameters": ["engine": "exa", "max_results": 5]] }
+
+    /// OpenAI's chat models that can call tools, newest names first (its list has no names, prices or abilities).
+    static func openAIModels(key: String) async throws -> [ModelInfo] {
+        struct List: Decodable { struct M: Decodable { let id: String }; let data: [M] }
+        var req = URLRequest(url: openAIBase.appending(path: "models"))
+        req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        try check(resp, data, service: "OpenAI")
+        let other = ["audio", "realtime", "tts", "transcribe", "image", "embedding", "instruct", "search", "moderation", "codex"]
+        return try JSONDecoder().decode(List.self, from: data).data.map(\.id)
+            .filter { id in (id.hasPrefix("gpt-") || id.range(of: "^o[0-9]", options: .regularExpression) != nil) && !other.contains { id.contains($0) } }
+            .sorted(by: >)
+            .map { ModelInfo(id: $0, name: $0, acceptsImages: true) }
+    }
+
+    /// Checks a key against OpenAI.
+    static func checkOpenAIKey(_ key: String) async throws -> String {
+        _ = try await openAIModels(key: key)
+        return "Key works"
+    }
 
     struct Model: Decodable {
         let id: String
@@ -66,7 +91,10 @@ enum OpenRouter {
     /// each piece of the model's reasoning, for models that share it. `background` (AI Proxy only) sends it as a
     /// background request: once the job id is known, a lost connection reattaches to the job's stream instead
     /// of failing (and never sends the POST again, which would bill twice).
+    /// `webSearch` offers OpenRouter's web search tool beside `tools`; `openAI` is OpenAI's own API (it refuses
+    /// OpenRouter's extra fields and reports usage only when asked through `stream_options`).
     @MainActor static func complete(base: URL = base, service: String = "OpenRouter", key: String, model: String, price: Price?, messages: [[String: Any]], tools: [[String: Any]],
+                                    webSearch: Bool = false, openAI: Bool = false,
                                     background: AIProxy.Call? = nil, session: URLSession = .shared,
                                     onThinking: @MainActor (String) -> Void = { _ in }) async throws -> [String: Any] {
         var req = URLRequest(url: base.appending(path: "chat/completions"))
@@ -79,8 +107,10 @@ enum OpenRouter {
         // Keys starting with "_" are the app's own notes (e.g. Claude API content blocks), not OpenAI fields.
         let clean = messages.map { $0.filter { !$0.key.hasPrefix("_") } }
         // `usage.include` makes OpenRouter report what the call cost (in the last chunk).
-        var body: [String: Any] = ["model": model, "messages": clean, "stream": true, "usage": ["include": true]]
-        if !tools.isEmpty { body["tools"] = tools }
+        var body: [String: Any] = ["model": model, "messages": clean, "stream": true]
+        if openAI { body["stream_options"] = ["include_usage": true] } else { body["usage"] = ["include": true] }
+        let offered = tools + (webSearch && !openAI ? [webSearchTool] : [])
+        if !offered.isEmpty { body["tools"] = offered }
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         var reply = Reply()
@@ -105,7 +135,7 @@ enum OpenRouter {
     /// The reply of an AI Proxy background request, read from `GET jobs/{id}/stream`: the same SSE from its
     /// first byte (live while the call still runs), into a clean accumulator. A connection that fails is tried
     /// again once the app is active; `AIProxy.Detached` after several failures in a row (the reply stays stored).
-    @MainActor static func reattach(base: URL, service: String = "AI Proxy", key: String, job: String, price: Price?, call: AIProxy.Call,
+    @MainActor static func reattach(base: URL, service: String = "Nurby AI", key: String, job: String, price: Price?, call: AIProxy.Call,
                                     session: URLSession = .shared, onThinking: @MainActor (String) -> Void = { _ in }) async throws -> [String: Any] {
         var req = URLRequest(url: base.appending(path: "jobs/\(job)/stream"))
         req.timeoutInterval = 300
@@ -135,6 +165,8 @@ enum OpenRouter {
         var text = ""
         var calls: [Int: [String: Any]] = [:]
         var usage: [String: Any]?
+        /// Web pages a search turned up (`url_citation` annotations), in order, each once.
+        var sources: [(title: String, url: String)] = []
 
         @MainActor mutating func feed(_ chunk: [String: Any], service: String, onThinking: @MainActor (String) -> Void) throws {
             if let err = chunk["error"] as? [String: Any] {
@@ -145,6 +177,10 @@ enum OpenRouter {
             guard let delta = (chunk["choices"] as? [[String: Any]])?.first?["delta"] as? [String: Any] else { return }
             if let r = delta["reasoning"] as? String, !r.isEmpty { onThinking(r) }
             if let c = delta["content"] as? String { text += c }
+            for a in delta["annotations"] as? [[String: Any]] ?? [] {
+                guard let c = a["url_citation"] as? [String: Any], let url = c["url"] as? String, !sources.contains(where: { $0.url == url }) else { continue }
+                sources.append((c["title"] as? String ?? url, url))
+            }
             // Tool calls arrive in pieces, keyed by index: the id and name first, then the arguments.
             for piece in delta["tool_calls"] as? [[String: Any]] ?? [] {
                 let i = piece["index"] as? Int ?? calls.count
@@ -172,6 +208,7 @@ enum OpenRouter {
             if !list.isEmpty { out["tool_calls"] = list }
             if text.isEmpty && list.isEmpty && usage == nil { throw APIError(message: "\(service) returned no answer") }
             out["_usage"] = OpenRouter.usage(usage ?? [:], price: price)
+            if !sources.isEmpty { out["_sources"] = sources.map { "\($0.title)\n\($0.url)" }.joined(separator: "\n\n") }
             return out
         }
     }
@@ -184,6 +221,13 @@ enum OpenRouter {
         let write = details["cache_write_tokens"] as? Int ?? 0
         var usage = Usage(input: max(0, prompt - read - write), output: u["completion_tokens"] as? Int ?? 0, cacheRead: read, cacheWrite: write)
         usage.cost = (u["cost"] as? NSNumber)?.doubleValue ?? price?.cost(usage)
+        // Searches the model ran through the web search tool. `cost` above already includes them.
+        usage.searches = ((u["server_tool_use_details"] as? [String: Any])?["web_search_requests"] as? NSNumber)?.intValue ?? 0
+        if usage.searches > 0 {
+            let details = u["cost_details"] as? [String: Any] ?? [:]
+            usage.searchCost = ((details["server_tool_cost"] ?? details["web_search_cost"]) as? NSNumber)?.doubleValue
+                ?? Double(usage.searches) * Usage.searchPrice
+        }
         return usage
     }
 

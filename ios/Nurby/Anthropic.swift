@@ -1,35 +1,68 @@
 import Foundation
 
-/// Where the agent's model runs: Claude through the Claude API with an Anthropic API key, or any
-/// tool-calling model through OpenRouter. Each keeps its own key (Keychain) and chosen model.
+/// Where the agent's model runs: Nurby AI (the AI Proxy: sign in by email, no key), or the user's own
+/// key for OpenRouter, Anthropic's Claude API or OpenAI. Each keeps its own key (Keychain) and chosen model.
+/// The order is the order of the provider lists.
 enum Provider: String, CaseIterable, Identifiable {
-    case aiProxy, openRouter, anthropic
+    case aiProxy, openRouter, anthropic, openAI
 
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .aiProxy: "AI Proxy"
+        case .aiProxy: "Nurby AI"
         case .openRouter: "OpenRouter"
-        case .anthropic: "Claude API"
+        case .anthropic: "Anthropic"
+        case .openAI: "OpenAI"
         }
     }
     var keyName: String {
         switch self {
-        case .aiProxy: "AI Proxy account"
+        case .aiProxy: "Nurby AI account"
         case .openRouter: "OpenRouter API key"
         case .anthropic: "Anthropic API key"
+        case .openAI: "OpenAI API key"
         }
     }
     /// Keychain account the key is stored under (AI Proxy keeps one per server: `AIProxy.Server.account`).
-    var keyAccount: String { self == .anthropic ? "anthropic" : "openrouter" }
-    var keyPlaceholder: String { self == .anthropic ? "sk-ant-…" : "sk-or-…" }
-    var host: String { self == .anthropic ? "api.anthropic.com" : "openrouter.ai" }
-    var keysURL: URL {
-        URL(string: self == .anthropic ? "https://platform.claude.com/settings/keys" : "https://openrouter.ai/keys")!
+    var keyAccount: String {
+        switch self {
+        case .anthropic: "anthropic"
+        case .openAI: "openai"
+        default: "openrouter"
+        }
     }
-    var keysLabel: String { self == .anthropic ? "platform.claude.com" : "openrouter.ai/keys" }
-    /// Whether the user pastes a key (the AI Proxy signs in instead).
+    var keyPlaceholder: String {
+        switch self {
+        case .anthropic: "sk-ant-…"
+        case .openAI: "sk-…"
+        default: "sk-or-…"
+        }
+    }
+    var host: String {
+        switch self {
+        case .anthropic: "api.anthropic.com"
+        case .openAI: "api.openai.com"
+        default: "openrouter.ai"
+        }
+    }
+    var keysURL: URL {
+        switch self {
+        case .anthropic: URL(string: "https://platform.claude.com/settings/keys")!
+        case .openAI: URL(string: "https://platform.openai.com/api-keys")!
+        default: URL(string: "https://openrouter.ai/keys")!
+        }
+    }
+    var keysLabel: String {
+        switch self {
+        case .anthropic: "platform.claude.com"
+        case .openAI: "platform.openai.com"
+        default: "openrouter.ai/keys"
+        }
+    }
+    /// Whether the user pastes a key (Nurby AI signs in instead).
     var takesKey: Bool { self != .aiProxy }
+    /// Whether the model can search the web (OpenRouter's server tool, which the AI Proxy passes on).
+    var searchesWeb: Bool { self == .aiProxy || self == .openRouter }
 }
 
 /// A model the agent can run on, from either provider's model list.

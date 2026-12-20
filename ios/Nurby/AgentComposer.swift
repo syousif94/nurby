@@ -150,7 +150,7 @@ struct AgentComposer: View {
     }
 
     private func providerLabel(_ p: Provider) -> String {
-        let title = p == .aiProxy && agent.proxyServer == .test ? "\(p.title) (TEST)" : p.title
+        let title = p.title
         if agent.hasKey(p) { return title }
         return "\(title) (\(p == .aiProxy ? "signed out" : "no key"))"
     }

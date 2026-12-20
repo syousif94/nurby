@@ -65,7 +65,10 @@ struct Usage: Hashable {
     var output = 0
     var cacheRead = 0
     var cacheWrite = 0
-    var cost: Double?    // nil when the price is unknown
+    var cost: Double?    // nil when the price is unknown; includes `searchCost`
+    /// Web searches the model ran in this call (OpenRouter's server tool) and what they cost.
+    var searches = 0
+    var searchCost: Double?
 
     var promptTokens: Int { input + cacheRead + cacheWrite }
 
@@ -75,7 +78,28 @@ struct Usage: Hashable {
         if let cost { parts.append(Usage.dollars(cost)) }
         parts.append("\(Usage.tokens(promptTokens)) in")
         parts.append("\(Usage.tokens(output)) out")
+        if let s = searchLabel { parts.append(s) }
         return parts.joined(separator: " · ")
+    }
+
+    /// "2 searches $0.014", when the model searched the web.
+    var searchLabel: String? {
+        guard searches > 0 else { return nil }
+        return "\(searches) search\(searches == 1 ? "" : "es")" + (searchCost.map { " " + Usage.dollars($0) } ?? "")
+    }
+
+    /// Exa's list price per search (up to 10 results), the engine the app asks for: used when a reply
+    /// counts its searches without pricing them.
+    static let searchPrice = 0.007
+
+    mutating func add(_ u: Usage) {
+        input += u.input
+        output += u.output
+        cacheRead += u.cacheRead
+        cacheWrite += u.cacheWrite
+        if let c = u.cost { cost = (cost ?? 0) + c }
+        searches += u.searches
+        if let c = u.searchCost { searchCost = (searchCost ?? 0) + c }
     }
 
     static func tokens(_ n: Int) -> String {
@@ -91,6 +115,8 @@ struct Usage: Hashable {
     var json: [String: Any] {
         var o: [String: Any] = ["i": input, "o": output, "cr": cacheRead, "cw": cacheWrite]
         if let cost { o["$"] = cost }
+        if searches > 0 { o["s"] = searches }
+        if let searchCost { o["s$"] = searchCost }
         return o
     }
 
@@ -102,5 +128,7 @@ struct Usage: Hashable {
         guard let o = json as? [String: Any] else { return nil }
         self.init(input: o["i"] as? Int ?? 0, output: o["o"] as? Int ?? 0, cacheRead: o["cr"] as? Int ?? 0,
                   cacheWrite: o["cw"] as? Int ?? 0, cost: o["$"] as? Double)
+        searches = o["s"] as? Int ?? 0
+        searchCost = o["s$"] as? Double
     }
 }

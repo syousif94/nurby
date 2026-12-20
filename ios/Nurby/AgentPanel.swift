@@ -28,7 +28,7 @@ struct AgentPanel<Footer: View>: View {
                     footer.padding(.trailing, cameraClearance)
                 } else {
                     Button(action: openSettings) {
-                        Label(agent.provider == .aiProxy ? "Sign in to AI Proxy for the agent" : "Add an API key for the agent", systemImage: "key.horizontal")
+                        Label(agent.provider == .aiProxy ? "Sign in to Nurby AI for the agent" : "Add an API key for the agent", systemImage: "key.horizontal")
                             .font(.subheadline.weight(.medium)).frame(maxWidth: .infinity, minHeight: 36)
                     }
                     .tint(Theme.agent)
@@ -39,41 +39,19 @@ struct AgentPanel<Footer: View>: View {
                 connect.padding(.trailing, cameraClearance).padding(-12).overlay(alignment: .top) { header }
             } else {
             header
-            do {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 10) {
-                            if agent.entries.isEmpty {
-                                welcome
-                                // In the scroll (bottom-anchored, so still just above the input) so
-                                // a short panel scrolls them instead of overflowing.
-                                recents.padding(.top, 6)
-                            }
-                            ForEach(agent.entries) { e in row(e).id(e.id) }
-                            if agent.busy, agent.entries.last?.live != true {
-                                HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Working…").font(.caption).foregroundStyle(.secondary) }
-                                    .id("busy")
-                            }
-                        }
-                        .padding(.horizontal, 4)
-                        .frame(maxWidth: .infinity, minHeight: 0, alignment: .leading)
-                    }
-                    .defaultScrollAnchor(.bottom)
-                    // A tap on the messages puts the keyboard away (taps on rows still work).
-                    .simultaneousGesture(TapGesture().onEnded {
-                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                    })
-                    .onChange(of: agent.entries.count) {
-                        withAnimation { proxy.scrollTo(agent.busy && agent.entries.last?.live != true ? AnyHashable("busy") : AnyHashable(agent.entries.last?.id), anchor: .bottom) }
-                    }
-                    // Streaming thinking grows the last row: keep it in view.
-                    .onChange(of: agent.entries.last?.live == true ? agent.entries.last?.text.count : nil) {
-                        if let id = agent.entries.last?.id { proxy.scrollTo(id, anchor: .bottom) }
-                    }
-                    .modifier(MoreBelowRule())
+            // The list of chats and a chat are two pages: opening one pushes it in from the right, back
+            // slides the list in again from the left.
+            ZStack {
+                if agent.entries.isEmpty {
+                    chatList.transition(.move(edge: .leading).combined(with: .opacity))
+                } else {
+                    transcript.transition(.move(edge: .trailing).combined(with: .opacity))
                 }
-                footer.padding(.trailing, cameraClearance)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
+            .animation(.snappy(duration: 0.3), value: agent.entries.isEmpty)
+            footer.padding(.trailing, cameraClearance)
             }
         }
         .padding(12)
@@ -84,8 +62,53 @@ struct AgentPanel<Footer: View>: View {
         }
     }
 
-    /// This design's saved chats, newest first.
-    private var chats: [AgentSession.Chat] { agent.chats(for: design.name) }
+    /// This design's saved chats, newest first; while something is typed on the list, the ones that say it.
+    private var chats: [AgentSession.Chat] { agent.chats(for: design.name).filter { $0.matches(draft) } }
+    private var searching: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    /// An empty chat: what to do, and this design's chats to pick up. Bottom-anchored, so the chats sit
+    /// just above the input and a short panel scrolls them instead of overflowing.
+    private var chatList: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                if !searching { welcome }
+                recents.padding(.top, 6)
+            }
+            .padding(.horizontal, 4)
+            .frame(maxWidth: .infinity, minHeight: 0, alignment: .leading)
+        }
+        .defaultScrollAnchor(.bottom)
+        .modifier(MoreBelowRule())
+    }
+
+    private var transcript: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(agent.entries) { e in row(e).id(e.id) }
+                    if agent.busy, agent.entries.last?.live != true {
+                        HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Working…").font(.caption).foregroundStyle(.secondary) }
+                            .id("busy")
+                    }
+                }
+                .padding(.horizontal, 4)
+                .frame(maxWidth: .infinity, minHeight: 0, alignment: .leading)
+            }
+            .defaultScrollAnchor(.bottom)
+            // A tap on the messages puts the keyboard away (taps on rows still work).
+            .simultaneousGesture(TapGesture().onEnded {
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            })
+            .onChange(of: agent.entries.count) {
+                withAnimation { proxy.scrollTo(agent.busy && agent.entries.last?.live != true ? AnyHashable("busy") : AnyHashable(agent.entries.last?.id), anchor: .bottom) }
+            }
+            // Streaming thinking grows the last row: keep it in view.
+            .onChange(of: agent.entries.last?.live == true ? agent.entries.last?.text.count : nil) {
+                if let id = agent.entries.last?.id { proxy.scrollTo(id, anchor: .bottom) }
+            }
+            .modifier(MoreBelowRule())
+        }
+    }
 
     /// "Chat", with a back chevron to the design's list of chats while one is open; the cost, new
     /// chat and settings on the right. An empty chat is the list, so it has neither button.
@@ -149,11 +172,11 @@ struct AgentPanel<Footer: View>: View {
             .frame(width: 64, height: 64)
             VStack(spacing: 6) {
                 Text("Design by describing it").font(.title3.weight(.semibold))
-                Text("The agent builds and edits this design with the same tools you use. It runs on Claude and other models through AI Proxy (sign in by email), with your Anthropic API key, or with your OpenRouter key.")
+                Text("The agent builds and edits this design with the same tools you use. It runs on Claude and other models through Nurby AI (sign in by email), or with your own OpenRouter, Anthropic or OpenAI key.")
                     .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
             Button(action: openSettings) {
-                Label(agent.provider == .aiProxy ? "Sign in to AI Proxy" : "Add an API key", systemImage: agent.provider == .aiProxy ? "person.crop.circle" : "plus")
+                Label(agent.provider == .aiProxy ? "Sign in to Nurby AI" : "Add an API key", systemImage: agent.provider == .aiProxy ? "person.crop.circle" : "plus")
                     .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
                     .padding(.horizontal, 18).frame(height: 40)
                     .background(Theme.agent, in: .capsule)
@@ -176,7 +199,13 @@ struct AgentPanel<Footer: View>: View {
     /// Above the input on an empty chat: this design's chats to pick up, or example prompts.
     @ViewBuilder private var recents: some View {
         VStack(alignment: .leading, spacing: 2) {
-            if chats.isEmpty {
+            if searching {
+                // Typing on the list searches it; sending starts a new chat as always.
+                if !chats.isEmpty {
+                    Text("Chats saying that").font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, 8).padding(.bottom, 2)
+                    chatRows
+                }
+            } else if chats.isEmpty {
                 Text("Try").font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, 8).padding(.bottom, 2)
                 ForEach(Self.examples, id: \.self) { ex in
                     Button { draft = ex; focus() } label: {
@@ -189,27 +218,31 @@ struct AgentPanel<Footer: View>: View {
                 }
             } else {
                 Text("Chats").font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, 8).padding(.bottom, 2)
-                ForEach(chats) { c in
-                    Button { agent.open(c) } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: "bubble.left").font(.system(size: 14)).foregroundStyle(.secondary).frame(width: 20)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(c.title).font(.subheadline).lineLimit(1)
-                                Text(subtitle(c)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                            }
-                            Spacer(minLength: 0)
-                            Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
-                        }
-                        .padding(.horizontal, 8).frame(height: 46)
-                        .contentShape(.rect)
-                    }
-                    .contextMenu {
-                        Button("Delete", systemImage: "trash", role: .destructive) { agent.delete(c) }
-                    }
-                }
+                chatRows
             }
         }
         .tint(.primary)
+    }
+
+    @ViewBuilder private var chatRows: some View {
+        ForEach(chats) { c in
+            Button { agent.open(c) } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "bubble.left").font(.system(size: 14)).foregroundStyle(.secondary).frame(width: 20)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(c.title).font(.subheadline).lineLimit(1)
+                        Text(subtitle(c)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
+                }
+                .padding(.horizontal, 8).frame(height: 46)
+                .contentShape(.rect)
+            }
+            .contextMenu {
+                Button("Delete", systemImage: "trash", role: .destructive) { agent.delete(c) }
+            }
+        }
     }
 
     private func subtitle(_ c: AgentSession.Chat) -> String {
@@ -263,7 +296,7 @@ struct AgentPanel<Footer: View>: View {
                     .contextMenu { copyButton(e.text) }
                 switch e.action {
                 case .signIn:
-                    Button("Sign in to AI Proxy", action: openSettings).font(.footnote.weight(.medium)).buttonStyle(.bordered).tint(Theme.agent)
+                    Button("Sign in to Nurby AI", action: openSettings).font(.footnote.weight(.medium)).buttonStyle(.bordered).tint(Theme.agent)
                 case .manageAccount:
                     Button("Manage account") { managing = true }.font(.footnote.weight(.medium)).buttonStyle(.bordered).tint(Theme.agent)
                         .disabled(agent.proxyAccount == nil)

@@ -36,6 +36,13 @@ final class AgentSession {
         var file: URL? = nil
         /// What the chat has cost so far, when known.
         var cost: Double? = nil
+        /// What was said in it (lowercased), for the chat list's search.
+        var words = ""
+
+        func matches(_ query: String) -> Bool {
+            let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return q.isEmpty || title.lowercased().contains(q) || words.contains(q)
+        }
     }
 
     private(set) var entries: [Entry] = []
@@ -155,7 +162,7 @@ final class AgentSession {
             if provider == .aiProxy { if newValue == nil { proxySignOut() }; return }
             keys[provider] = newValue?.isEmpty == false ? newValue : nil
             Keychain.write(provider.keyAccount, keys[provider])
-            if provider == .anthropic { models = [] }
+            if provider == .anthropic || provider == .openAI { models = [] }
         }
     }
     func hasKey(_ p: Provider) -> Bool { p == .aiProxy ? proxyAccount != nil : !(keys[p] ?? "").isEmpty }
@@ -191,12 +198,13 @@ final class AgentSession {
             switch p {
             case .anthropic: list = try await Anthropic.models(key: keys[p] ?? "")
             case .openRouter: list = try await OpenRouter.toolModels()
+            case .openAI: list = try await OpenRouter.openAIModels(key: keys[p] ?? "")
             case .aiProxy:
                 guard let account else { return }
-                list = try await OpenRouter.toolModels(base: account.baseURL, key: account.key, service: "AI Proxy")
+                list = try await OpenRouter.toolModels(base: account.baseURL, key: account.key, service: "Nurby AI")
                 // The Test server's free model calls no tools, so the list leaves it out: offer it for flow tests.
                 if server == .test && !list.contains(where: { $0.id == AIProxy.echoModel }) {
-                    list.insert(ModelInfo(id: AIProxy.echoModel, name: "AI Proxy: Echo (test, free)", acceptsImages: true), at: 0)
+                    list.insert(ModelInfo(id: AIProxy.echoModel, name: "Nurby AI: Echo (test, free)", acceptsImages: true), at: 0)
                 }
             }
             guard p == provider, p != .aiProxy || (server == proxyServer && account == proxyAccount) else { return }
@@ -215,6 +223,7 @@ final class AgentSession {
         if p == .anthropic {
             return ["claude-opus-5-5", "claude-sonnet-5-5"].first { id in models.contains { $0.id == id } } ?? models.first?.id
         }
+        if p == .openAI { return models.first?.id }
         for family in ["anthropic/claude-sonnet", "anthropic/claude-opus"] {
             if let m = models.map(\.id).filter({ $0.hasPrefix(family) && !$0.contains(":") }).sorted(by: >).first { return m }
         }
@@ -237,6 +246,7 @@ final class AgentSession {
         if provider == .anthropic {
             return ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2", "claude-haiku-5-5"].filter { id in models.contains { $0.id == id } }
         }
+        if provider == .openAI { return Array(models.prefix(4).map(\.id)) }
         let wanted = ["anthropic/claude-sonnet", "anthropic/claude-opus", "openai/gpt-5", "google/gemini-3"]
         var out: [String] = provider == .aiProxy && proxyServer == .test ? [AIProxy.echoModel] : []
         for prefix in wanted {
@@ -290,6 +300,11 @@ final class AgentSession {
 
     /// The saved chats of one design (by its name), newest first: what its chat list shows.
     func chats(for design: String) -> [Chat] { recentChats.filter { $0.design == design } }
+
+    /// A design was deleted: its chats go with it.
+    func designDeleted(_ name: String) {
+        for chat in chats(for: name) { delete(chat) }
+    }
 
     /// A design's file was renamed: its chats follow it.
     func designRenamed(from old: String, to new: String) {
@@ -380,7 +395,10 @@ final class AgentSession {
                   let id = (obj["id"] as? String).flatMap(UUID.init) else { continue }
             chats.append((Chat(id: id, title: obj["title"] as? String ?? "Chat", design: obj["design"] as? String ?? "",
                                updated: Date(timeIntervalSince1970: obj["updated"] as? Double ?? 0), file: url,
-                               cost: Usage(json: obj["usage"])?.cost), url))
+                               cost: Usage(json: obj["usage"])?.cost,
+                               words: (obj["entries"] as? [[String: Any]] ?? [])
+                                   .filter { ["user", "agent"].contains($0["k"] as? String ?? "") }
+                                   .compactMap { $0["t"] as? String }.joined(separator: "\n").lowercased()), url))
         }
         chats.sort { $0.0.updated > $1.0.updated }
         for (_, url) in chats.dropFirst(Self.keepChats) { try? FileManager.default.removeItem(at: url) }
@@ -426,7 +444,7 @@ final class AgentSession {
         if text.isEmpty && !images.isEmpty { text = "Here is a picture." }
         guard !text.isEmpty, !busy else { return false }
         guard let key = apiKey, !key.isEmpty else {
-            entries.append(provider == .aiProxy ? .init(kind: .error, text: "Sign in to AI Proxy in Settings first.", action: .signIn)
+            entries.append(provider == .aiProxy ? .init(kind: .error, text: "Sign in to Nurby AI in Settings first.", action: .signIn)
                                                 : .init(kind: .error, text: "Add your \(provider.keyName) in Settings first."))
             return false
         }
@@ -586,14 +604,19 @@ final class AgentSession {
                     message = try await Anthropic.complete(key: key, model: m, system: system, history: history, tools: tools, onThinking: think)
                 case (.openRouter, _):
                     message = try await OpenRouter.complete(key: key, model: model, price: info(model)?.price,
-                                                            messages: [["role": "system", "content": system]] + history, tools: tools, session: net, onThinking: think)
+                                                            messages: [["role": "system", "content": system]] + history, tools: tools,
+                                                            webSearch: true, session: net, onThinking: think)
+                case (.openAI, _):
+                    message = try await OpenRouter.complete(base: OpenRouter.openAIBase, service: "OpenAI", key: key, model: model, price: nil,
+                                                            messages: [["role": "system", "content": system]] + history, tools: tools,
+                                                            openAI: true, session: net, onThinking: think)
                 case (.aiProxy, _):
                     guard let account = turn.account, let call else { return }
                     let began = Date()
                     do {
-                        message = try await OpenRouter.complete(base: account.baseURL, service: "AI Proxy", key: key, model: model, price: info(model)?.price,
+                        message = try await OpenRouter.complete(base: account.baseURL, service: "Nurby AI", key: key, model: model, price: info(model)?.price,
                                                                 messages: [["role": "system", "content": system]] + history, tools: tools,
-                                                                background: call, session: net, onThinking: think)
+                                                                webSearch: model != AIProxy.echoModel, background: call, session: net, onThinking: think)
                     } catch {
                         // The connection went before the headers came (the app was left right after sending): the
                         // server may be running the call all the same. Sending it again would bill twice, so look
@@ -647,6 +670,11 @@ final class AgentSession {
                 history.append(kept)
                 // No reply text: the step's cost goes on its first tool call.
                 var replied = false
+                // The model searched the web on the way (OpenRouter ran it): a row with what it found.
+                if let n = usage?.searches, n > 0 {
+                    entries.append(.init(kind: .tool(ok: true), text: usage?.searchLabel.map { "web search · \($0)" } ?? "web search",
+                                         result: message["_sources"] as? String))
+                }
                 if let text = message["content"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     entries.append(.init(kind: .agent, text: text, usage: usage))
                     replied = true
@@ -779,7 +807,7 @@ final class AgentSession {
             if job.status == "failed", !saved {
                 let failure = AIProxy.Failure(status: job.http_status, detail: job.error)
                 if failure == .signedOut, account == proxyAccount { proxySignOut() }
-                entries.append(.init(kind: .error, text: failure?.localizedDescription ?? job.error ?? "AI Proxy couldn't finish this request.", action: failure?.action))
+                entries.append(.init(kind: .error, text: failure?.localizedDescription ?? job.error ?? "Nurby AI couldn't finish this request.", action: failure?.action))
                 pending.remove(chat: step.chat)
                 saveChat()
                 await jobs.ack(job.id)
@@ -856,11 +884,7 @@ final class AgentSession {
         }
         if let usage {
             var total = Usage(json: obj["usage"]) ?? Usage()
-            total.input += usage.input
-            total.output += usage.output
-            total.cacheRead += usage.cacheRead
-            total.cacheWrite += usage.cacheWrite
-            if let c = usage.cost { total.cost = (total.cost ?? 0) + c }
+            total.add(usage)
             obj["usage"] = total.json
         }
         obj["updated"] = Date().timeIntervalSince1970
@@ -870,13 +894,7 @@ final class AgentSession {
         return true
     }
 
-    private func add(_ u: Usage) {
-        total.input += u.input
-        total.output += u.output
-        total.cacheRead += u.cacheRead
-        total.cacheWrite += u.cacheWrite
-        if let c = u.cost { total.cost = (total.cost ?? 0) + c }
-    }
+    private func add(_ u: Usage) { total.add(u) }
 
     /// JPEG, at most 1568 px on the long side (what vision models use at full detail).
     private static func dataURL(_ image: UIImage) -> String? {

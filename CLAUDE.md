@@ -198,5 +198,14 @@ sign-in and on a server switch, `DELETE devices/{token}` on sign-out; permission
 opens the chat (`aiproxy.ref`) and resumes; in front, no banner for the chat whose turn is running; delivered in the background,
 `AgentSession.storeReply` saves the reply into the chat's file (tools are not run there; they run on return). Tests: `AIProxyBackgroundTests`
 (a URLProtocol stub, never the real hosts).
+Providers (`Provider`, in list order): Nurby AI (the AI Proxy; that name in everything the user reads, "AI Proxy" in code), OpenRouter,
+Anthropic, OpenAI (`OpenRouter.complete(openAI: true)` on api.openai.com/v1: `stream_options` for usage, no OpenRouter fields, model list
+from `/v1/models` without prices, so its chats show tokens only). AI Proxy is always the Live server; Settings has no switch (`-aiproxyTest`
+launch argument picks Test). Web search: with Nurby AI and OpenRouter every call offers OpenRouter's server tool
+(`OpenRouter.webSearchTool`, Exa, 5 results); `usage.server_tool_use_details.web_search_requests` → `Usage.searches`, priced from
+`cost_details` when it is there, else `Usage.searchPrice` each (already inside `usage.cost`, so the chat total has it); the transcript gets
+a "web search · 2 searches $0.014" row that opens to the pages (`url_citation` annotations). Chat list: an empty chat and an open one are two
+pages that slide (`AgentPanel.chatList` / `transcript`); typing on the list filters it (`Chat.matches`: title and what was said); a deleted
+design's chats are deleted (`DesignModel.onDelete`).
 Not yet: arcs in the touch sketcher,
 voice input, a Metal/wgpu viewport, the 60 fps / 50-feature gate on an iPad.

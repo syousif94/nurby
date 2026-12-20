@@ -14,7 +14,7 @@ enum AIProxy {
     /// The Test server's free model: it replies with the last user message and calls no tools.
     static let echoModel = "aiproxy/echo"
 
-    /// Which proxy the app uses (Settings › Developer). Each keeps its own stored account, so switching
+    /// Which proxy the app uses: Live, unless launched with `-aiproxyTest`. Each keeps its own stored account, so switching
     /// back and forth doesn't sign out.
     enum Server: String, CaseIterable, Identifiable, Sendable, Codable {
         case live, test
@@ -26,8 +26,10 @@ enum AIProxy {
         var account: String { "aiproxy-\(rawValue)" }
 
         static var current: Server {
-            get { Server(rawValue: UserDefaults.standard.string(forKey: "aiproxyServer") ?? "") ?? .live }
-            set { UserDefaults.standard.set(newValue.rawValue, forKey: "aiproxyServer") }
+            // Live, always: there is no switch in Settings any more. The Test server is for development,
+            // picked with the launch argument `-aiproxyTest`.
+            get { ProcessInfo.processInfo.arguments.contains("-aiproxyTest") ? .test : .live }
+            set { }
         }
     }
 
@@ -68,10 +70,10 @@ enum AIProxy {
         case notCallback, wrongState, missingKey, badBaseURL
         var errorDescription: String? {
             switch self {
-            case .notCallback: "AI Proxy sent back something unexpected. Try signing in again."
+            case .notCallback: "Nurby AI sent back something unexpected. Try signing in again."
             case .wrongState: "That sign-in wasn't the one Nurby started. Try signing in again."
-            case .missingKey: "AI Proxy didn't send a key. Try signing in again."
-            case .badBaseURL: "AI Proxy sent an address on another server. Try signing in again."
+            case .missingKey: "Nurby AI didn't send a key. Try signing in again."
+            case .badBaseURL: "Nurby AI sent an address on another server. Try signing in again."
             }
         }
     }
@@ -119,7 +121,7 @@ enum AIProxy {
             let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             let msg = (obj?["error"] as? [String: Any])?["message"] as? String
             if let f = Failure(status: http.statusCode, detail: msg) { throw f }
-            throw OpenRouter.APIError(message: "AI Proxy \(http.statusCode): \(msg ?? "")", status: http.statusCode, detail: msg)
+            throw OpenRouter.APIError(message: "Nurby AI \(http.statusCode): \(msg ?? "")", status: http.statusCode, detail: msg)
         }
         return try Status.decode(data)
     }
@@ -138,8 +140,8 @@ enum AIProxy {
             let msg = detail?.isEmpty == false ? detail : nil
             switch status {
             case 401: self = .signedOut
-            case 402: self = .paymentRequired(msg ?? "AI Proxy needs a card on your account to continue.")
-            case 429: self = .dailyLimit(msg ?? "You've reached today's AI Proxy spending limit.")
+            case 402: self = .paymentRequired(msg ?? "Nurby AI needs a card on your account to continue.")
+            case 429: self = .dailyLimit(msg ?? "You've reached today's Nurby AI spending limit.")
             default: return nil
             }
         }
@@ -154,7 +156,7 @@ enum AIProxy {
 
         var errorDescription: String? {
             switch self {
-            case .signedOut: "You're signed out of AI Proxy. Sign in again to keep going."
+            case .signedOut: "You're signed out of Nurby AI. Sign in again to keep going."
             case .paymentRequired(let m), .dailyLimit(let m): m
             }
         }
@@ -194,7 +196,7 @@ struct AIProxyManageView: View {
         NavigationStack {
             ManageWebView(request: AIProxy.manageRequest(server, key: key))
                 .ignoresSafeArea(edges: .bottom)
-                .navigationTitle("AI Proxy")
+                .navigationTitle("Nurby AI")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     if server == .test { ToolbarItem(placement: .topBarLeading) { AIProxyTestBadge() } }

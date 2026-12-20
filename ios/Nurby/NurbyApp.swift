@@ -44,6 +44,7 @@ struct RootView: View {
         .task {
             agent.askNotifications = { AIProxyPush.shared.askPermission() }
             push.agent = agent
+            design.onDelete = { [agent] name in agent.designDeleted(name) }
             design.onRename = { [agent] old, new in agent.designRenamed(from: old, to: new) }
             if ProcessInfo.processInfo.arguments.contains("-NurbyDemo") {
                 await design.newDesign()
