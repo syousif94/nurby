@@ -75,7 +75,6 @@ struct AgentPanel<Footer: View>: View {
     private var chatList: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                if !searching { welcome }
                 recents.padding(.top, 6)
             }
             .padding(.horizontal, 16).padding(.vertical, 8)
@@ -112,35 +111,29 @@ struct AgentPanel<Footer: View>: View {
         }
     }
 
-    /// "Chat", with a back chevron to the design's list of chats while one is open; the cost, new
+    /// One glass bar: "Chat", with a back chevron to the design's list of chats while one is open; the cost, new
     /// chat and settings on the right. An empty chat is the list, so it has neither button.
     private var header: some View {
         let inChat = agent.hasKey && !agent.entries.isEmpty
-        return HStack(spacing: 8) {
-            HStack(spacing: 2) {
-                if inChat {
-                    // A turn is stopped with the composer's button first, not by leaving.
-                    Button(action: agent.newChat) { HeaderIcon(symbol: "chevron.left") }
-                        .accessibilityLabel("All chats")
-                        .disabled(agent.busy)
-                }
-                Text("Chat").font(.headline).padding(.leading, inChat ? 4 : 12).padding(.trailing, 12)
+        return HStack(spacing: 6) {
+            if inChat {
+                // A turn is stopped with the composer's button first, not by leaving.
+                Button(action: agent.newChat) { HeaderIcon(symbol: "chevron.left") }
+                    .accessibilityLabel("All chats")
+                    .disabled(agent.busy)
             }
-            .frame(minHeight: 34)
-            .padding(4)
-            .glassEffect(in: .capsule)
+            Text("Chat").font(.headline).padding(.leading, inChat ? 4 : 12)
             Spacer(minLength: 4)
-            HStack(spacing: 6) {
-                if agent.total.promptTokens > 0 { chatCost }
-                if inChat {
-                    Button(action: agent.newChat) { HeaderIcon(symbol: "square.and.pencil") }
-                        .accessibilityLabel("New chat")
-                }
-                Button(action: openSettings) { HeaderIcon(symbol: "gearshape") }.accessibilityLabel("Settings")
+            if agent.total.promptTokens > 0 { chatCost }
+            if inChat {
+                Button(action: agent.newChat) { HeaderIcon(symbol: "square.and.pencil") }
+                    .accessibilityLabel("New chat")
             }
-            .padding(4)
-            .glassEffect(in: .capsule)
+            Button(action: openSettings) { HeaderIcon(symbol: "gearshape") }.accessibilityLabel("Settings")
         }
+        .frame(minHeight: 34)
+        .padding(4)
+        .glassEffect(in: .capsule)   // one bar across the top, floating over the chat
         .tint(.primary)
     }
 
@@ -195,15 +188,6 @@ struct AgentPanel<Footer: View>: View {
         }
         .padding(.horizontal, 28)
         .padding(.vertical, 56)   // clear of the header at the top, even at the panel's corners below
-    }
-
-    private var welcome: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("What should we make?").font(.title3.weight(.semibold))
-            Text("Describe a part or a change. Tap faces or edges first to point at them.")
-                .font(.subheadline).foregroundStyle(.secondary)
-        }
-        .padding(.top, 4)
     }
 
     /// Above the input on an empty chat: this design's chats to pick up, or example prompts.

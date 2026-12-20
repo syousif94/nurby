@@ -50,7 +50,8 @@ struct StudioView: View {
     @State private var insets = EdgeInsets()
     /// Which bottom panel the dock's row is scrolled to (0 selected, 1 editor, 2 agent). Starts on
     /// the editor, centred when the Selected panel comes before it.
-    @State private var dockPage: Int? = 1
+    /// Where the bottom panels' row is scrolled to (set through `showDock`).
+    @State private var dockScroll = ScrollPosition(idType: Int.self)
     /// The axis a drag on the tools locked to (only up/down resizes the bottom panels).
     @State private var toolsAxis: Axis?
     /// A drag on the tools is under way; resets by itself if the system takes the touch away.
@@ -102,14 +103,29 @@ struct StudioView: View {
     /// On a small screen the dock's row starts with a Selected panel that is always there; on a
     /// larger one the selection sits beside the tools instead.
     private var dockSelected: Bool { narrow }
-    /// A bottom panel's width in points.
-    private func dockWidth(_ i: Int) -> CGFloat { (screen.width * dockShareOf(i)).rounded() }
-    /// Where the dock's panels settle from the screen's sides. With the Selected panel first, the
-    /// row is inset so the editor rests in the middle with its neighbours peeking in on both sides.
-    private var dockInset: CGFloat {
-        guard dockSelected, screen.width > 0 else { return margin }
-        let full = screen.width + insets.leading + insets.trailing   // the dock ignores the side insets
-        return max(((full - dockWidth(1)) / 2).rounded(), margin)
+    /// The whole width, past the side insets (the dock ignores them).
+    private var fullWidth: CGFloat { screen.width + insets.leading + insets.trailing }
+    /// A bottom panel's width in points. On a small screen each takes nearly the whole width, with
+    /// just a sliver of its neighbours showing (`dockPeek`); on a larger one, its share (`dockShareOf`).
+    private func dockWidth(_ i: Int) -> CGFloat {
+        narrow ? max((fullWidth - (dockPeek + dockGap) * 2).rounded(), 200) : (screen.width * dockShareOf(i)).rounded()
+    }
+    private let dockPeek: CGFloat = 10
+    /// Scrolls the bottom panels' row to a panel (0 Selected, 1 editor, 2 agent), where `DockPaging` rests it.
+    private func showDock(_ panel: Int) {
+        let frames = dockFrames
+        guard docked, let last = frames.last, frames.indices.contains(dockSelected ? panel : panel - 1) else { return }
+        let f = frames[dockSelected ? panel : panel - 1]
+        let limit = max(last.maxX + margin - fullWidth, 0)
+        dockScroll.scrollTo(x: min(max(narrow ? f.midX - fullWidth / 2 : f.minX - margin, 0), limit))
+    }
+    /// Where each bottom panel sits in the row (it starts `margin` in), for `DockPaging`.
+    private var dockFrames: [CGRect] {
+        var x = margin
+        return (dockSelected ? [0, 1, 2] : [1, 2]).map { i in
+            defer { x += dockWidth(i) + dockGap }
+            return CGRect(x: x, y: 0, width: dockWidth(i), height: 1)
+        }
     }
     private var dockHeight: CGFloat { (screen.height * dockShare).rounded() }
     /// How far down the bottom panels sit: 0 shown, `dockHeight + margin * 2` fully off screen.
@@ -201,7 +217,7 @@ struct StudioView: View {
                                 OperationsBar(design: design, blocked: toolsAxis == .vertical, feature: { open($0, editing: nil) }) { prompt in
                                     draft = prompt
                                     reveal()
-                                    withAnimation { dockPage = 2 }
+                                    withAnimation { showDock(2) }
                                     composerFocused = true
                                 }
                                 // Never squeezed out by the selection beside it.
@@ -261,7 +277,7 @@ struct StudioView: View {
 
             if let base = markupBase {
                 MarkupView(base: base, crop: visibleArea.insetBy(dx: -20, dy: -20)) { marked in
-                    if let marked { images.append(marked); reveal(); withAnimation { dockPage = 2 }; composerFocused = true }
+                    if let marked { images.append(marked); reveal(); withAnimation { showDock(2) }; composerFocused = true }
                     withAnimation(.easeOut(duration: 0.2)) { markupBase = nil }
                 }
                 .padding(.leading, -reserved)
@@ -548,17 +564,19 @@ struct StudioView: View {
                         selectedCard.frame(width: dockWidth(0), height: dockHeight).id(0)
                     }
                     editor.frame(width: dockWidth(1), height: dockHeight).id(1)
-                        .overlay(alignment: .leading) { if dockSelected { columnGap(0).offset(x: -dockGap) } }
                     dockAgent.frame(width: dockWidth(2), height: dockHeight).id(2)
-                        .overlay(alignment: .leading) { columnGap(1).offset(x: -dockGap) }
+                        // Wide screens only: there the two share the width, and the gap moves it between them.
+                        .overlay(alignment: .leading) { if !narrow { columnGap(1).offset(x: -dockGap) } }
                 }
                 .scrollTargetLayout()
+                .padding(.horizontal, margin)
                 .background(FastDeceleration())   // settle on a panel quickly
             }
-            .scrollTargetBehavior(.viewAligned)   // settle on a panel's edge, not part-way
-            .scrollPosition(id: $dockPage, anchor: .center)
+            // Settle on a panel, not part-way: in the middle on a small screen, except the first and
+            // last, which go to the row's ends.
+            .scrollTargetBehavior(DockPaging(frames: dockFrames, centred: narrow, inset: margin))
+            .scrollPosition($dockScroll)
             .scrollDisabled(columnDrag != nil)
-            .contentMargins(.horizontal, dockInset, for: .scrollContent)
             .scrollClipDisabled()   // keep the glass shadows
             // …but only above and below: panels scrolled off the sides stay clipped. Glass drawn
             // past a scroll view's sides doesn't follow the studio's slide in and out (it stays
@@ -566,13 +584,10 @@ struct StudioView: View {
             .clipShape(SidesClip())
             .padding(.horizontal, -margin)   // run to the screen edges (the dock ignores the side insets)
             .animation(.spring(duration: 0.35), value: editing)
-            .onAppear {
-                // Open on the editor, centred. The position must change after the first layout
-                // to scroll there, so clear it and set it again on the next turn.
-                guard dockSelected else { return }
-                dockPage = nil
-                DispatchQueue.main.async { dockPage = 1 }
-            }
+            // Open on the editor. The panels' width follows the screen's (known a moment after the
+            // dock appears, and new after a turn): put the editor back where it rests.
+            .onAppear { showDock(1) }
+            .onChange(of: dockWidth(1)) { showDock(1) }
             .frame(height: dockHeight)
             .overlay(alignment: .top) { dockHandle.offset(y: -13) }
             .padding(margin)
@@ -775,7 +790,7 @@ struct StudioView: View {
 
     private func open(_ kind: FeatureKind, editing f: DesignModel.Feature?) {
         reveal()
-        withAnimation(.spring(duration: 0.3)) { editingFeature = f; panel = kind; dockPage = 1 }
+        withAnimation(.spring(duration: 0.3)) { editingFeature = f; panel = kind; showDock(1) }
     }
 
     private func closePanel() {
@@ -860,5 +875,27 @@ private struct FastDeceleration: UIViewRepresentable {
                 view = v.superview
             }
         }
+    }
+}
+
+/// Paging for the bottom panels: each settles in the middle of the screen (`centred`; else with its
+/// left edge `inset` in), but the row never scrolls past its ends, so the first panel rests against
+/// the left edge of the screen and the last against the right. (Same in Nurby and Traces.)
+struct DockPaging: ScrollTargetBehavior {
+    /// Each panel's left edge and width in the row.
+    var frames: [CGRect]
+    var centred = true
+    var inset: CGFloat = 0
+
+    func updateTarget(_ target: inout ScrollTarget, context: TargetContext) {
+        let width = context.containerSize.width
+        let limit = max(context.contentSize.width - width, 0)
+        let stops = frames.map { f in min(max(centred ? f.midX - width / 2 : f.minX - inset, 0), limit) }
+        guard !stops.isEmpty else { return }
+        // One panel a swipe: from the one it started on, a push of 40 pt or more goes to the next.
+        let from = context.originalTarget.rect.minX, aim = target.rect.minX
+        var i = stops.indices.min(by: { abs(stops[$0] - from) < abs(stops[$1] - from) }) ?? 0
+        if aim > stops[i] + 40 { i += 1 } else if aim < stops[i] - 40 { i -= 1 }
+        target.rect.origin.x = stops[min(max(i, 0), stops.count - 1)]
     }
 }

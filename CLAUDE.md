@@ -143,7 +143,7 @@ Sketch mirror: in Select, pick the mirror line first (a line or the X/Y axis), t
 button runs `sketch.mirror {line, entities}` (SolidCraft adds the symmetry constraints).
 Bottom dock: the editor and agent (after the Selected panel on small screens) in one horizontal ScrollView, each 40–70% of the screen width, 80–95% on small screens where the contents need it (`dockLimits`; 16 pt `dockGap`,
 `dockSelectedFraction` / `dockEditorFraction` / `dockAgentFraction` in AppStorage, 45% each by default so both fit); the gap between them
-drags to move width from one to the other (its handle hangs off the next panel, so only panels are snap targets), and the row scrolls when they don't fit. With the Selected panel, the row is inset (`dockInset`) so panels settle centred and it opens on the editor, centred (`dockPage` = 1). Every panel resize (dock edge, tools,
+drags to move width from one to the other (its handle hangs off the next panel, so only panels are snap targets), and the row scrolls when they don't fit. On small screens (`narrow`) each panel is nearly the full width instead (`dockPeek` of its neighbours showing, no column drag) and `DockPaging` (same struct in Traces) moves one panel a swipe: the middle one settles centred, the first and last rest against the row's ends; it opens on the editor (`showDock`, which scrolls `dockScroll` to the same offsets). Every panel resize (dock edge, tools,
 dock column gap) taps a haptic when the drag takes hold and a firmer one at its size limit (`Haptics` in StudioView.swift).
 Thumbnails render on a background queue with one kept `SCNRenderer`; the start page redraws via `Thumbnails.updates`.
 Costs (`Pricing.swift`, same table as Traces'): model lists show $ in / out per million tokens (Claude list prices by id,
@@ -207,7 +207,7 @@ launch argument picks Test). Web search: with Nurby AI and OpenRouter every call
 a "web search · 2 searches $0.014" row that opens to the pages (`url_citation` annotations). Chat list: an empty chat and an open one are two
 pages that slide (`AgentPanel.chatList` / `transcript`); typing on the list filters it (`Chat.matches`: title and what was said); a deleted
 design's chats are deleted (`DesignModel.onDelete`).
-Agent panel layout: the pages fill the glass panel; the header's two button groups (back + "Chat"; cost, new chat, settings) and the
-composer each float on their own glass (`safeAreaInset` top and bottom), so the chat scrolls under both to the panel's edges. Traces' panel is the same.
+Agent panel layout: the pages fill the glass panel; the header (one glass bar: back + "Chat", then cost, new chat, settings) and the
+composer each float on their own glass (`safeAreaInset` top and bottom), so the chat scrolls under both to the panel's edges. Traces' panel is the same. The chat list has no welcome text, just the chats (or examples).
 Not yet: arcs in the touch sketcher,
 voice input, a Metal/wgpu viewport, the 60 fps / 50-feature gate on an iPad.
