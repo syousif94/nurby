@@ -3,26 +3,77 @@ import SwiftUI
 @main
 struct NurbyApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    // One SolidCraft session and one agent for the app: the Mac's Settings window shares the agent.
+    @State private var design = DesignModel()
+    @State private var agent = AgentSession()
 
     var body: some Scene {
         WindowGroup {
-            RootView()
+            RootView(design: design, agent: agent)
         }
         #if targetEnvironment(macCatalyst)
-        .commands {
-            CommandGroup(after: .appInfo) {
-                Button("Check for Updates…") { Task { await Updater.shared.checkFromMenu() } }
-            }
+        .commands { NurbyCommands() }
+        #endif
+        #if targetEnvironment(macCatalyst)
+        // Settings is a window of its own on the Mac (⌘,). Opened with a value, so asking again brings
+        // the one that is open forward instead of making another.
+        WindowGroup("Settings", id: SettingsWindow.id, for: String.self) { _ in
+            SettingsWindow(agent: agent)
         }
+        .defaultSize(width: 580, height: 760)
         #endif
     }
 }
 
+#if targetEnvironment(macCatalyst)
+struct NurbyCommands: Commands {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            Button("Check for Updates…") { Task { await Updater.shared.checkFromMenu() } }
+        }
+        CommandGroup(replacing: .appSettings) {
+            Button("Settings…") { openWindow(id: SettingsWindow.id, value: SettingsWindow.id) }.keyboardShortcut(",")
+        }
+        // One studio window: a second would be a second view of the same design.
+        CommandGroup(replacing: .newItem) {}
+    }
+}
+
+/// The Mac's Settings window.
+struct SettingsWindow: View {
+    static let id = "settings"
+    var agent: AgentSession
+
+    var body: some View {
+        SettingsView(agent: agent, inWindow: true)
+            .background(WindowSizing())
+    }
+
+    /// Keeps the window to a settings window's size and names it.
+    private struct WindowSizing: UIViewRepresentable {
+        func makeUIView(context: Context) -> UIView { Probe() }
+        func updateUIView(_ view: UIView, context: Context) {}
+
+        final class Probe: UIView {
+            override func didMoveToWindow() {
+                super.didMoveToWindow()
+                guard let scene = window?.windowScene else { return }
+                scene.title = "Settings"
+                scene.sizeRestrictions?.minimumSize = CGSize(width: 520, height: 560)
+                scene.sizeRestrictions?.maximumSize = CGSize(width: 640, height: 1600)
+            }
+        }
+    }
+}
+#endif
+
 /// The start page, or the studio for the open design. One SolidCraft session and one agent
 /// serve both.
 struct RootView: View {
-    @State private var design = DesignModel()
-    @State private var agent = AgentSession()
+    var design: DesignModel
+    var agent: AgentSession
     @State private var inStudio = false
     /// The DXF drawing being looked at, over the start page.
     @State private var drawing: DrawingDocument?
@@ -30,6 +81,16 @@ struct RootView: View {
     @State private var showSettings = false
     @State private var push = AIProxyPush.shared
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openWindow) private var openWindow
+
+    /// Settings: a sheet on iPhone and iPad, its own window on the Mac.
+    private func openSettings() {
+        #if targetEnvironment(macCatalyst)
+        openWindow(id: SettingsWindow.id, value: SettingsWindow.id)
+        #else
+        showSettings = true
+        #endif
+    }
 
     var body: some View {
         // The studio slides in over the start page like a navigation push (and back out),
@@ -43,7 +104,7 @@ struct RootView: View {
                     .zIndex(2)
             } else if inStudio {
                 StudioView(design: design, agent: agent, goHome: { withAnimation(.push) { inStudio = false } },
-                           openSettings: { showSettings = true })
+                           openSettings: openSettings)
                     // Slide as one piece: without it the dock's panels land in place a few frames
                     // ahead of the rest as the studio slides in.
                     .geometryGroup()
@@ -52,7 +113,7 @@ struct RootView: View {
             } else {
                 StartView(design: design, agent: agent, open: { withAnimation(.push) { inStudio = true } },
                           openDrawing: { d in withAnimation(.push) { drawing = d } },
-                          openSettings: { showSettings = true })
+                          openSettings: openSettings)
                     .transition(.pushedAside)
             }
         }
@@ -84,6 +145,8 @@ struct RootView: View {
                 await design.restore()
                 inStudio = true
             }
+            // Demo hook: Settings at launch (its own window on the Mac).
+            if ProcessInfo.processInfo.arguments.contains("-NurbySettings") { openSettings() }
             await resume()
         }
         // AI Proxy finishes a model call without the app: pick the reply up when the app is back.

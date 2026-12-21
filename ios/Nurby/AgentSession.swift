@@ -73,9 +73,8 @@ final class AgentSession {
     private var live: (account: AIProxy.Account, calling: Bool, job: String?)?
     private var resuming = false
 
-    /// Where the model runs. Each provider keeps its own key, model and recent models.
-    var provider: Provider = Provider(rawValue: UserDefaults.standard.string(forKey: "provider") ?? "")
-        ?? (Keychain.read(Provider.openRouter.keyAccount) != nil ? .openRouter : .anthropic) {
+    /// Where the model runs: Nurby AI until another is picked. Each provider keeps its own key, model and recent models.
+    var provider: Provider = Provider(rawValue: UserDefaults.standard.string(forKey: "provider") ?? "") ?? .aiProxy {
         didSet {
             UserDefaults.standard.set(provider.rawValue, forKey: "provider")
             models = []

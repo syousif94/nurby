@@ -2,9 +2,11 @@ import AuthenticationServices
 import SwiftUI
 
 /// Where the agent runs (AI Proxy, OpenRouter or the Claude API), that provider's key (Keychain) or AI Proxy
-/// sign-in, and its model.
+/// sign-in, and its model. A sheet on iPhone and iPad; on the Mac it fills its own window (`SettingsWindow`).
 struct SettingsView: View {
     @Bindable var agent: AgentSession
+    /// In the Mac's Settings window: no Done button.
+    var inWindow = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.webAuthenticationSession) private var webAuth
     @State private var signingIn = false
@@ -27,7 +29,7 @@ struct SettingsView: View {
                     Text("Agent")
                 } footer: {
                     switch agent.provider {
-                    case .aiProxy: Text("Nurby AI is the easy way: sign in with your email, no API keys. Claude, GPT, Gemini and the rest on one bill, paid by card with a daily limit you set. The agent keeps working when you leave the app and a notification tells you when it is done. It can search the web.")
+                    case .aiProxy: EmptyView()   // its section says it
                     case .openRouter: Text("Your own OpenRouter key: any model that can call tools, billed to your OpenRouter account. It can search the web (about $0.007 a search, on the same bill).")
                     case .anthropic: Text("Your own Anthropic key: Claude models, straight from Anthropic, billed to your Claude Console account.")
                     case .openAI: Text("Your own OpenAI key: GPT models, straight from OpenAI, billed to your OpenAI account.")
@@ -100,7 +102,7 @@ struct SettingsView: View {
             }
             .searchable(text: $search, prompt: "Search models")
             .navigationTitle("Settings")
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .toolbar { if !inWindow { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } } }
             .task(id: agent.provider) {
                 key = ""
                 status = agent.hasKey ? "Key saved" : nil
@@ -116,44 +118,72 @@ struct SettingsView: View {
         }
     }
 
-    /// AI Proxy: Sign in, or who is signed in, today's spend and limit, Manage account and Sign out.
+    /// Nurby AI: what it is and Sign in, or the account with today's spend against the limit, Manage account
+    /// and Sign out.
     @ViewBuilder private var proxyAccount: some View {
         Section {
-            if let account = agent.proxyAccount {
-                LabeledContent("Signed in as", value: agent.proxyStatus?.email ?? account.email)
-                if let s = agent.proxyStatus {
-                    LabeledContent("Today") {
-                        Text("\(Usage.dollars(s.usage_today ?? 0))" + (s.limit.map { " of \(Usage.dollars($0)) limit" } ?? ""))
-                            .monospacedDigit()
+            HStack(spacing: 12) {
+                AIProxyMark()
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text("Nurby AI").font(.title3.weight(.semibold))
+                        if agent.proxyServer == .test { AIProxyTestBadge() }   // only with the `-aiproxyTest` launch argument
                     }
+                    Text(agent.proxyAccount.map { agent.proxyStatus?.email ?? $0.email } ?? "Every model, no API keys")
+                        .font(.subheadline).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                }
+                Spacer(minLength: 8)
+                if agent.proxyAccount != nil {
+                    Image(systemName: "checkmark.seal.fill").font(.title3).foregroundStyle(Theme.accent)
+                        .accessibilityLabel("Signed in")
+                }
+            }
+            .padding(.vertical, 4)
+            if agent.proxyAccount != nil {
+                if let s = agent.proxyStatus {
+                    AIProxySpendMeter(spent: s.usage_today ?? 0, limit: s.limit)
                     if s.billing_status == "none" {
-                        Text("Add a card in Manage account to use the agent.").font(.footnote).foregroundStyle(.orange)
+                        Label("Add a card in Manage account to use the agent.", systemImage: "exclamationmark.triangle.fill")
+                            .font(.footnote).foregroundStyle(.orange)
                     } else if s.billing_status == "past_due" {
-                        Text("A payment failed. Update your card in Manage account.").font(.footnote).foregroundStyle(.orange)
+                        Label("A payment failed. Update your card in Manage account.", systemImage: "exclamationmark.triangle.fill")
+                            .font(.footnote).foregroundStyle(.orange)
                     }
                 } else if let e = agent.proxyStatusError {
                     Text(e).font(.footnote).foregroundStyle(.red)
                 } else {
                     HStack { ProgressView(); Text("Checking account…").foregroundStyle(.secondary) }
                 }
-                Button("Manage account") { managing = true }
-                Button("Sign out", role: .destructive) { agent.proxySignOut() }
-            } else {
                 HStack {
-                    Button("Sign in with email", action: signIn).disabled(signingIn)
+                    Button { managing = true } label: { Label("Manage account", systemImage: "creditcard") }
+                        .buttonStyle(.borderedProminent)
                     Spacer()
-                    if signingIn { ProgressView() }
+                    Button("Sign out", role: .destructive) { agent.proxySignOut() }
+                        .buttonStyle(.borderless)
                 }
+                .padding(.vertical, 2)
+            } else {
+                VStack(alignment: .leading, spacing: 9) {
+                    AIProxyPerk(symbol: "square.stack.3d.up.fill", text: "Claude, GPT, Gemini and the rest, on one bill")
+                    AIProxyPerk(symbol: "creditcard.fill", text: "Pay for what you use, up to a daily limit you set")
+                    AIProxyPerk(symbol: "bell.badge.fill", text: "Keeps working when you leave, and tells you when it is done")
+                    AIProxyPerk(symbol: "globe", text: "Searches the web")
+                }
+                .padding(.vertical, 4)
+                Button(action: signIn) {
+                    HStack(spacing: 8) {
+                        if signingIn { ProgressView() } else { Image(systemName: "envelope.fill") }
+                        Text("Sign in with email").fontWeight(.semibold)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent).controlSize(.large)
+                .disabled(signingIn)
                 if let signInError { Text(signInError).font(.footnote).foregroundStyle(.red) }
-            }
-        } header: {
-            HStack(spacing: 6) {
-                Text("Nurby AI account")
-                if agent.proxyServer == .test { AIProxyTestBadge() }   // only with the `-aiproxyTest` launch argument
             }
         } footer: {
             Text(agent.proxyAccount == nil
-                 ? "Sign in by email and add a card; you're billed daily for what the agent uses, up to a daily limit you set."
+                 ? "Sign in by email and add a card; you're billed daily for what the agent uses. The key is stored in this device's Keychain."
                  : "Card, receipts, daily limit and usage are in Manage account. Sign out forgets this device's key.")
         }
     }
@@ -204,6 +234,59 @@ struct SettingsView: View {
             }
             checking = false
         }
+    }
+}
+
+/// Nurby AI's mark: a sparkle on the accent, in a rounded tile.
+/// (These three views are in Traces' AIProxyViews too; keep the two in step.)
+struct AIProxyMark: View {
+    var size: CGFloat = 46
+
+    var body: some View {
+        Image(systemName: "sparkles")
+            .font(.system(size: size * 0.46, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: size, height: size)
+            .background(LinearGradient(colors: [Theme.accent, .indigo], startPoint: .topLeading, endPoint: .bottomTrailing),
+                        in: .rect(cornerRadius: size * 0.28, style: .continuous))
+            .accessibilityHidden(true)
+    }
+}
+
+/// One thing Nurby AI gives you, in the signed-out card.
+struct AIProxyPerk: View {
+    let symbol: String
+    let text: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: symbol).font(.footnote).foregroundStyle(Theme.accent).frame(width: 20)
+            Text(text).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// Today's spend, with a bar against the daily limit when there is one (orange from 90%).
+struct AIProxySpendMeter: View {
+    let spent: Double
+    let limit: Double?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text("Today")
+                Spacer()
+                Text(Usage.dollars(spent)).fontWeight(.semibold)
+                if let limit { Text("of \(Usage.dollars(limit))").foregroundStyle(.secondary) }
+            }
+            .monospacedDigit()
+            if let limit, limit > 0 {
+                ProgressView(value: min(max(spent, 0), limit), total: limit)
+                    .tint(spent >= limit * 0.9 ? Color.orange : Theme.accent)
+                    .accessibilityLabel("Today's spend against the daily limit")
+            }
+        }
+        .padding(.vertical, 2)
     }
 }
 

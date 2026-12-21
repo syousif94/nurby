@@ -105,7 +105,7 @@ struct StartView: View {
                 .onSubmit(startWithPrompt)
             HStack {
                 if !agent.hasKey {
-                    Button("Add a key", action: openSettings).font(.footnote)
+                    Button(agent.provider == .aiProxy ? "Sign in" : "Add a key", action: openSettings).font(.footnote)
                 } else {
                     Text(agent.model).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }

@@ -228,5 +228,11 @@ point; same orange markers, labels, dashed guides and haptic tick. Curves are fo
 `Path` per layer and colour under the view transform. The viewer is always dark (`DrawingCanvas.ground` black, dark glass, a faint 1/10/100 mm grid with the origin axes, measurements in `DrawingCanvas.measure`), whatever the app's appearance. Mouse / trackpad: drag pans (Select, Angle), a trackpad scroll pans, a mouse wheel
 and pinch zoom about the pointer, hover shows the snap, Esc cancels. Layer rows have eye toggles. A file with no unit shows its numbers as they are.
 Tests: `cargo test -p nurby-core drawing`.
+Settings: Nurby AI is the provider until another is picked (`AgentSession.provider`), OpenRouter is second in the list. Its section is a card
+(`AIProxyMark`, `AIProxyPerk`, `AIProxySpendMeter` in SettingsView.swift; the same three views are in Traces' AIProxyViews.swift): signed out,
+what it gives and a wide Sign in button; signed in, the email, today's spend as a bar against the daily limit, Manage account and Sign out.
+On the Mac, Settings is a window of its own (`SettingsWindow`, a second `WindowGroup` opened with a value so there is only ever one; app menu ▸
+Settings…, ⌘,), which needs `UIApplicationSupportsMultipleScenes` in `Nurby-Mac-Info.plist`; File ▸ New Window is removed, and the design and
+agent live in `NurbyApp` so both windows share them. iPhone and iPad keep the sheet. `-NurbySettings` opens Settings at launch.
 Not yet: arcs in the touch sketcher,
 voice input, a Metal/wgpu viewport, the 60 fps / 50-feature gate on an iPad.
