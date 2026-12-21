@@ -30,7 +30,7 @@ targets:
   Nurby:
     templates: [NurbyApp]
     # Push notifications (AI Proxy tells the device when a reply finished without the app). The Mac app is
-    # signed ad hoc, which can't carry the push entitlement, so only this target has it.
+    # signed ad hoc or with Developer ID and no profile, which can't carry the push entitlement, so only this target has it.
     settings:
       base:
         CODE_SIGN_ENTITLEMENTS: Nurby.entitlements
@@ -67,6 +67,9 @@ targets:
         ENABLE_HARDENED_RUNTIME: YES
         CODE_SIGN_IDENTITY: "-"
         CODE_SIGN_STYLE: Manual
+        # Empty on purpose: without a file of its own, SelfStore signs the Mac app with the iOS target's
+        # entitlements (same Nurby.app wrapper name), and aps-environment without a profile stops it launching.
+        CODE_SIGN_ENTITLEMENTS: Nurby-Mac.entitlements
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.graphics-design
         "EXCLUDED_ARCHS[sdk=macosx*]": x86_64
         # Merged with the generated plist: the DXF document type, so Finder offers "Open With Nurby".

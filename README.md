@@ -50,3 +50,9 @@ brew install xcodegen && (cd ios && xcodegen) && open ios/Nurby.xcodeproj
 
 The first build compiles all of SolidCraft: expect 10+ minutes, several GB of disk and plenty of memory.
 
+## Mac release
+
+`scripts/release-mac.sh ["notes"]` builds the Mac app through [SelfStore](https://github.com/syousif94/SelfStore) on this Mac
+(Developer ID, notarized), publishes `Nurby.dmg` and `Nurby.zip` as a GitHub release and writes `site/latest.json`, which the
+website's download button and the app's own updater read. The Mac app checks for a newer release at launch and installs it
+when you quit.

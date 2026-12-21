@@ -94,6 +94,9 @@ struct SettingsView: View {
                         Text("Prices are dollars per million input / output tokens, at Anthropic's list rates.")
                     }
                 }
+                #if targetEnvironment(macCatalyst)
+                UpdateSection()
+                #endif
             }
             .searchable(text: $search, prompt: "Search models")
             .navigationTitle("Settings")
@@ -239,3 +242,46 @@ struct PriceTag: View {
         }
     }
 }
+
+#if targetEnvironment(macCatalyst)
+/// Mac: this copy's version, whether it keeps itself current, and what the last check found (`Updater`).
+private struct UpdateSection: View {
+    @State private var automatic = Updater.automatic
+    private let updater = Updater.shared
+
+    var body: some View {
+        Section {
+            LabeledContent("Version", value: updater.label)
+            if case .unavailable(let why) = updater.state {
+                Text(why).font(.footnote).foregroundStyle(.secondary)
+            } else {
+                Toggle("Update automatically", isOn: $automatic)
+                    .onChange(of: automatic) { _, on in
+                        Updater.automatic = on
+                        if on { Task { await updater.check() } }
+                    }
+                HStack {
+                    Group {
+                        switch updater.state {
+                        case .checking: Text("Checking…")
+                        case .downloading(let name): Text("Downloading \(name)…")
+                        case .ready(let name): Text("\(name) is ready.")
+                        case .failed(let why): Text(why).foregroundStyle(.red)
+                        default: Text(updater.lastChecked == nil ? "Not checked yet." : "Nurby is up to date.")
+                        }
+                    }
+                    .font(.footnote).foregroundStyle(.secondary)
+                    Spacer()
+                    if case .ready = updater.state {
+                        Button("Restart to Update") { updater.restartToUpdate() }
+                    } else {
+                        Button("Check Now") { Task { await updater.check() } }.disabled(!updater.canCheck)
+                    }
+                }
+            }
+        } header: { Text("Updates") } footer: {
+            Text("New versions come from Nurby's releases on GitHub, are checked against its developer's signature and go in when you quit.")
+        }
+    }
+}
+#endif

@@ -113,7 +113,7 @@ code { font-family: var(--mono); font-size: .88em; background: #eef2f8; padding:
       <div>
         <h1>Make anything just by talking or typing to Nurby.</h1>
         <p class="lede">Describe a part. An agent sketches, dimensions and extrudes it on a real CAD kernel, right on your iPad, iPhone or Mac, then you export a STEP file.</p>
-        <a class="cta" href="#install">Get Nurby</a><a class="cta ghost" href="https://github.com/syousif94/nurby">Source</a>
+        <a class="cta dl-link" href="https://github.com/syousif94/nurby/releases/latest/download/Nurby.dmg">Download for Mac</a><a class="cta ghost" href="#install">iPhone and iPad</a>
         <div class="prompt"><b>Agent</b><span id="typed"></span><span class="caret"></span></div>
       </div>
       <svg class="part" id="part" viewBox="0 0 460 400" aria-hidden="true">
@@ -173,15 +173,29 @@ code { font-family: var(--mono); font-size: .88em; background: #eef2f8; padding:
     </div>
   </section>
 
-  <div class="install reveal" id="install">
+  <div class="install reveal" id="mac">
     <img src="icon.png" alt="">
-    <div><h2>Install Nurby</h2><p>Add <code>syousif94/nurby</code> to <a href="https://syousif94.github.io/SelfStore/">SelfStore</a> and install it on your iPhone or iPad over the air. iOS 26 or later.</p></div>
+    <div><h2>Nurby for Mac</h2><p>Download <code>Nurby.dmg</code>, drag Nurby to Applications and open it. Signed and notarized; it keeps itself up to date. macOS 26 or later · Apple silicon<span class="dl-meta"></span>.</p></div>
+    <a class="cta dl-link" href="https://github.com/syousif94/nurby/releases/latest/download/Nurby.dmg">Download for Mac</a>
+  </div>
+  <div class="install reveal" id="install" style="margin-top:22px">
+    <img src="icon.png" alt="">
+    <div><h2>iPhone and iPad</h2><p>Add <code>syousif94/nurby</code> to <a href="https://syousif94.github.io/SelfStore/">SelfStore</a> and install it over the air. iOS 26 or later.</p></div>
     <a class="cta" href="https://github.com/syousif94/nurby">View on GitHub</a>
   </div>
 </main>
 <footer>Made by <a href="https://sammyy.dev">Sammy Yousif</a> · built on <a href="https://github.com/tangency-labs/solidcraft">SolidCraft</a></footer>
 
 <script>
+// Download links follow latest.json, which scripts/release-mac.sh writes for every release
+// (until it loads they point at GitHub's latest release).
+fetch('latest.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : null).then(info => {
+  if (!info || !info.dmg) return;
+  document.querySelectorAll('.dl-link').forEach(a => { a.href = info.dmg; });
+  const mb = info.dmgSize ? ' · ' + Math.round(info.dmgSize / 1e6) + ' MB' : '';
+  document.querySelectorAll('.dl-meta').forEach(el => { el.textContent = ' · ' + info.version + mb; });
+}).catch(() => {});
+
 const io = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); } }), { rootMargin: '0px 0px -8% 0px' });
 document.querySelectorAll('.reveal').forEach(el => io.observe(el));
 

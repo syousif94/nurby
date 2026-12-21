@@ -100,8 +100,17 @@ final class AIProxyPush: NSObject, UNUserNotificationCenterDelegate {
 final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         AIProxyPush.shared.start()
+        #if targetEnvironment(macCatalyst)
+        Updater.shared.start()
+        #endif
         return true
     }
+
+    #if targetEnvironment(macCatalyst)
+    func applicationWillTerminate(_ application: UIApplication) {
+        Updater.shared.installOnQuit()
+    }
+    #endif
 
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
         AIProxyPush.shared.registered(deviceToken)

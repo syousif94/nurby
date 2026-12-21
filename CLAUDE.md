@@ -43,6 +43,13 @@ After each change: build, commit, and deploy to SelfStore if it is running here 
 - Toolchain: `rust-toolchain.toml` (Rust 1.99.1, as SolidCraft pins), iOS + Mac Catalyst targets included.
 - Mac app: scheme `Nurby-Mac` builds the same app with Mac Catalyst (not sandboxed, signed ad hoc like Traces' Mac app):
   `xcodebuild -project Nurby.xcodeproj -scheme Nurby-Mac -destination 'platform=macOS,variant=Mac Catalyst' -derivedDataPath ../build/dd build`
+- Mac release: `scripts/release-mac.sh ["notes"]` has SelfStore build `Nurby-Mac` with Developer ID and notarize it, releases
+  `Nurby.dmg` / `Nurby.zip` on GitHub (tag `v<version>-<build>`) and writes `site/latest.json` (Flare serves `site/` at
+  nurby.sammyy.dev). `DRY_RUN=1` builds and checks only. `Nurby-Mac.entitlements` is empty on purpose (no push on the Mac).
+- Mac updates (`Updater.swift`, Catalyst only): reads nurby.sammyy.dev/latest.json at launch and every six hours, downloads a
+  newer build's zip from the GitHub release, checks it is this app signed by the same Developer ID team, and swaps it in on
+  quit or Restart to Update; one still staged at the next launch goes in then (Settings ▸ Updates, app menu ▸ Check for Updates…). No AppKit/`Process` in Catalyst: `posix_spawn`, UIKit alerts.
+  Test with `-updateFeed <url> -updateBuild <n> -updateRestart`.
 - Rust tests: `cargo test -p nurby-core` (first build compiles all of SolidCraft: ~10 min, several GB).
 - iOS framework + bindings: `scripts/build-xcframework.sh`
 - Xcode project: `cd ios && xcodegen && open Nurby.xcodeproj`

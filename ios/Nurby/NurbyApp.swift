@@ -8,6 +8,13 @@ struct NurbyApp: App {
         WindowGroup {
             RootView()
         }
+        #if targetEnvironment(macCatalyst)
+        .commands {
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates…") { Task { await Updater.shared.checkFromMenu() } }
+            }
+        }
+        #endif
     }
 }
 
