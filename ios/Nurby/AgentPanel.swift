@@ -5,7 +5,8 @@ import SwiftUI
 struct AgentPanel<Footer: View>: View {
     @Bindable var agent: AgentSession
     let design: DesignModel
-    var hide: () -> Void
+    /// Puts the panel away (the Mac, where it has its own side): a button at the header's end.
+    var hide: (() -> Void)?
     var openSettings: () -> Void
     @Binding var draft: String
     var focus: () -> Void
@@ -130,6 +131,9 @@ struct AgentPanel<Footer: View>: View {
                     .accessibilityLabel("New chat")
             }
             Button(action: openSettings) { HeaderIcon(symbol: "gearshape") }.accessibilityLabel("Settings")
+            if let hide {
+                Button(action: hide) { HeaderIcon(symbol: "sidebar.right") }.accessibilityLabel("Hide chat")
+            }
         }
         .frame(minHeight: 34)
         .padding(4)
@@ -184,6 +188,7 @@ struct AgentPanel<Footer: View>: View {
                     .padding(.horizontal, 18).frame(height: 40)
                     .background(Theme.agent, in: .capsule)
             }
+            .buttonStyle(.plain)   // else the Mac draws its own grey button behind the capsule
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 28)

@@ -39,9 +39,16 @@ After each change: build, commit, and deploy to SelfStore if it is running here 
   content blocks (thinking included) on the assistant message as `_anthropic` to send back unchanged
   (`_`-prefixed keys are stripped for OpenRouter). The agent calls exactly SolidCraft's MCP tools. No private agent API: the UI runs the same engine commands.
 
-- Mac (`StudioView.split`, window wider than tall): the editor is down the left side and the agent down the right, each the full
-  height, with the tools at the bottom between them; hiding puts both away. Same in Traces. The drawer's sections are
+- Mac (`StudioView.split`, window wider than tall): the editor is down the left side, from the top of the window to just above
+  the tools, and the agent down the right, the full height; the tools run along the bottom from the left edge to the agent. Each
+  panel hides on its own (`showSidebar` = the editor, `showAgent`; a glass button top left / top right brings it back) and its inner
+  edge drags to set its width (`macDrawerWidth` / `macAgentWidth`, `widthHandle`). Same in Traces. The drawer's sections are
   `GlassTabs` (`Theme.swift`, same in Traces), not a segmented picker.
+- Mac window (`HiddenTitleBar` in NurbyApp.swift): no title, and an empty unified toolbar whose only job is to move the window's
+  buttons in from the corner, into the editor's rounded panel (the panel keeps `windowButtons` clear at its top). The main window's
+  buttons use `FlatButtonStyle` (label only, tinted): the Mac's default draws a grey button behind every `Button`, wider than its label.
+- Test copies on the Mac: a rebuilt (re-signed) copy makes macOS ask again for the Documents folder and hangs at launch until it is
+  answered; `open -n Nurby.app --env CFFIXED_USER_HOME=<scratch folder>` runs it on a folder of its own instead.
 
 ## Build
 - Toolchain: `rust-toolchain.toml` (Rust 1.99.1, as SolidCraft pins), iOS + Mac Catalyst targets included.

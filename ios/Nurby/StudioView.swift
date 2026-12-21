@@ -9,8 +9,9 @@ import UIKit
 /// drags to resize them (40–70% of the screen each, 80–95% on a small screen; the row scrolls when they don't fit), and
 /// their top edge drags to resize, or down to put them away; the tools above them drag the same
 /// way. What is selected shows beside the tools there (top left with the side sidebar). Pen markup freezes the view and draws on it.
-/// On the Mac (window wider than tall, `split`) the editor is on the left and the agent on the right,
-/// each the full height, with the tools at the bottom between them.
+/// On the Mac (window wider than tall, `split`) the editor is on the left, from the top of the window
+/// down to the tools, and the agent on the right, the full height; the tools run along the bottom from the
+/// left edge to the agent. Each panel hides on its own and its inner edge drags to set its width.
 struct StudioView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.horizontalSizeClass) private var hSize
@@ -19,6 +20,12 @@ struct StudioView: View {
     var goHome: () -> Void
     var openSettings: () -> Void
     @State private var showSidebar = true
+    /// The Mac's layout: the agent hides on its own (`showSidebar` is then the editor alone).
+    @State private var showAgent = true
+    /// The Mac's panel widths, set by dragging their inner edges.
+    @AppStorage("macDrawerWidth") private var drawerWidth = 300.0
+    @AppStorage("macAgentWidth") private var agentWidth = 380.0
+    @State private var widthStart: Double?
     @State private var drawerTab: DrawerTab = .features
     @State private var draft = ""
     @State private var sketcher = SketchController()
@@ -70,7 +77,7 @@ struct StudioView: View {
     /// Too narrow for the sidebar button beside the tools: it sits above them instead.
     private var narrow: Bool { compact || (screen.width > 0 && screen.width < 700) }
     /// The sidebar is put away, so its button shows.
-    private var sidebarAway: Bool { docked ? dockOffset > 0 : sidebarOffset > 0 }
+    private var sidebarAway: Bool { docked ? dockOffset > 0 : split ? !showSidebar : sidebarOffset > 0 }
     /// The agent shrinks to its composer while editing, but only in the side sidebar, where it is
     /// stacked under the editor and the two share the height. Along the bottom the panels sit side
     /// by side (or on their own pages), so the chat keeps its full height.
@@ -80,13 +87,21 @@ struct StudioView: View {
     #else
     private let mac = false
     #endif
-    /// The Mac's layout: editor left, agent right, each the full height, the tools between them.
+    /// The Mac's layout: editor left (above the tools), agent right (the full height).
     private var split: Bool { mac && !docked && layoutSize.width >= 1000 }
-    /// The width each side panel covers in the Mac's layout (0 when put away).
-    private var sideCover: CGFloat { split ? max(sidebarWidth + margin * 2 - sidebarOffset, 0) : 0 }
+    /// The Mac's panel widths as shown: what was dragged, held to what the window has room for.
+    private var drawerW: CGFloat { min(max(drawerWidth, Self.panelWidths.lowerBound), max(screen.width * 0.36, Self.panelWidths.lowerBound)) }
+    private var agentW: CGFloat { min(max(agentWidth, Self.panelWidths.lowerBound), max(screen.width * 0.36, Self.panelWidths.lowerBound)) }
+    private static var panelWidths: ClosedRange<Double> { 240...560 }
+    /// The width each panel covers in the Mac's layout (0 when put away).
+    private var drawerCover: CGFloat { split && showSidebar ? drawerW + margin * 2 : 0 }
+    private var agentCover: CGFloat { split && showAgent ? agentW + margin * 2 : 0 }
+    /// The window's buttons (close, minimise, zoom) sit over the top left corner on the Mac.
+    private let windowButtons: CGFloat = 26
     /// How much of the 3D view's width is open, for framing the part.
     private var viewShare: CGFloat {
-        split && screen.width > 0 ? max(0.9 * (screen.width - sideCover * 2) / screen.width, 0.2) : 0.9
+        guard split, screen.width > 0 else { return 0.9 }
+        return max(0.9 * (screen.width - drawerCover - agentCover) / (screen.width + abs(drawerCover - agentCover)), 0.2)
     }
     /// A sketch or a feature panel is open: the agent shrinks to its composer.
     private var editing: Bool { design.sketch != nil || panel != nil }
@@ -160,7 +175,7 @@ struct StudioView: View {
             Theme.ground(scheme).ignoresSafeArea()
             ViewportView(meshes: design.meshes, revision: design.revision, selection: design.selection, affected: design.affected,
                          sketch: design.sketch, sketchCenter: sketcher.center, sketchPPM: sketcher.ppm,
-                         visibleWidth: viewShare, offscreen: reserved, offscreenBottom: reservedBottom, layoutKey: docked ? 1 : split ? 2 : 0,
+                         visibleWidth: viewShare, offscreen: split ? 0 : reserved, offscreenBottom: reservedBottom, layoutKey: docked ? 1 : split ? 2 : 0,
                          handle: viewport, onResize: { sketcher.size = $0 },
                          regions: design.sketch == nil ? design.regionPick : nil,
                          onRegion: { design.toggleRegion($0) }, sketches: design.sketches,
@@ -168,6 +183,7 @@ struct StudioView: View {
                 Task { await design.toggle(pick) }
             }
             .padding(.leading, -reserved)
+            .padding(.trailing, -reservedTrailing)
             .padding(.top, -reservedBottom)
             .offset(y: -keyboardLift)   // inside ignoresSafeArea, so the view keeps its full size
             .animation(.easeOut(duration: 0.25), value: keyboardLift)
@@ -197,22 +213,23 @@ struct StudioView: View {
                                      projectReference: { r in Task { await design.projectSketchCurve(sketch: r.sketchName, curve: r.curve) } })
                 }
                 .padding(.leading, -reserved)
+            .padding(.trailing, -reservedTrailing)
                 .padding(.top, -reservedBottom)
                 .offset(y: -keyboardLift)   // inside ignoresSafeArea, so the view keeps its full size
                 .animation(.easeOut(duration: 0.25), value: keyboardLift)
                 .ignoresSafeArea()
             }
 
-            // The tools, centred in the part of the screen the sidebar leaves (between the panels on the Mac).
+            // The tools, centred in the part of the screen the sidebar leaves (on the Mac, from the
+            // left edge to the agent: the editor ends above them).
             HStack(spacing: 0) {
-                if split { Color.clear.frame(width: sideCover) }
                 VStack {
                     Spacer()
                     VStack(alignment: .trailing, spacing: 10) {
-                        if narrow && sidebarAway { sidebarButton }
+                        if narrow && sidebarAway && !split { sidebarButton }
                         HStack(alignment: .bottom, spacing: 10) {
                             tools
-                            if !narrow && sidebarAway { sidebarButton }
+                            if !narrow && sidebarAway && !split { sidebarButton }
                         }
                         .animation(.snappy(duration: 0.3), value: showSelectionPill)
                     }
@@ -226,7 +243,8 @@ struct StudioView: View {
                     .animation(.easeOut(duration: 0.2), value: keyboardUp)
                 }
                 .frame(maxWidth: .infinity)
-                if !docked { Color.clear.frame(width: max(sidebarWidth + margin * 2 - sidebarOffset - insets.trailing, 0)) }
+                if split { Color.clear.frame(width: agentCover) }
+                else if !docked { Color.clear.frame(width: max(sidebarWidth + margin * 2 - sidebarOffset - insets.trailing, 0)) }
             }
             // Docked (upright), the side insets are only the camera's strip up top: the tools run
             // along the bottom under it, edge to edge. Beside the sidebar they sit right at the
@@ -234,6 +252,7 @@ struct StudioView: View {
             // left inset there is the Duo's strip for a camera that sits at its top (or on the
             // other side), never down by the tools.
             .ignoresSafeArea(.container, edges: docked ? .horizontal : [.leading, .bottom])
+            .animation(.spring(duration: 0.35), value: agentCover)
 
             if docked { toolsGrip }
 
@@ -245,22 +264,23 @@ struct StudioView: View {
                 // a safe-area-bound parent can't reach past it (it would clip and centre short).
                 dock.ignoresSafeArea(.container, edges: .horizontal)
             } else if split {
-                // The Mac: the editor down the left side and the agent down the right. Either
-                // one's inner edge drags sideways to put both away.
+                // The Mac: the editor down the left side, from the top of the window to the tools, and
+                // the agent down the right, the full height. Each one's inner edge drags to set its
+                // width (far enough in, to put it away).
                 HStack(spacing: 0) {
                     editor
-                        .frame(width: sidebarWidth)
-                        .overlay(alignment: .trailing) { slideHandle(-1).offset(x: margin + 6) }
-                        .padding(margin)
-                        .offset(x: -sidebarOffset)
+                        .frame(width: drawerW)
+                        .overlay(alignment: .trailing) { widthHandle(drawer: true).offset(x: margin + 4) }
+                        .padding(EdgeInsets(top: margin, leading: margin, bottom: 14 + 56 + gap, trailing: margin))
+                        .offset(x: showSidebar ? 0 : -(drawerW + margin * 2 + 16))
                     Spacer(minLength: 0)
                     agentPanel
-                        .frame(width: sidebarWidth)
-                        .overlay(alignment: .leading) { slideHandle().offset(x: -margin - 6) }
+                        .frame(width: agentW)
+                        .overlay(alignment: .leading) { widthHandle(drawer: false).offset(x: -margin - 4) }
                         .padding(margin)
-                        .offset(x: sidebarOffset)
+                        .offset(x: showAgent ? 0 : agentW + margin * 2 + 16)
                 }
-                .ignoresSafeArea(.container, edges: .horizontal)
+                .ignoresSafeArea(.container, edges: [.horizontal, .top])
             } else {
                 HStack(spacing: 0) {
                     Spacer(minLength: 0)
@@ -278,10 +298,11 @@ struct StudioView: View {
 
             if let base = markupBase {
                 MarkupView(base: base, crop: visibleArea.insetBy(dx: -20, dy: -20)) { marked in
-                    if let marked { images.append(marked); reveal(); withAnimation { showDock(2) }; composerFocused = true }
+                    if let marked { images.append(marked); revealAgent(); withAnimation { showDock(2) }; composerFocused = true }
                     withAnimation(.easeOut(duration: 0.2)) { markupBase = nil }
                 }
                 .padding(.leading, -reserved)
+            .padding(.trailing, -reservedTrailing)
                 .padding(.top, -reservedBottom)
                 .transition(.opacity)
             }
@@ -395,7 +416,7 @@ struct StudioView: View {
             // A resize that starts on a tool doesn't run it when the finger lifts.
             OperationsBar(design: design, blocked: toolsAxis == .vertical, feature: { open($0, editing: nil) }) { prompt in
                 draft = prompt
-                reveal()
+                revealAgent()
                 withAnimation { showDock(2) }
                 composerFocused = true
             }
@@ -410,13 +431,18 @@ struct StudioView: View {
     }
 
     private var sidebarButton: some View {
-        Button { reveal() } label: {
-            Image(systemName: docked ? "rectangle.bottomhalf.inset.filled" : split ? "sidebar.squares.left" : "sidebar.right").font(.system(size: 18))
+        panelButton(docked ? "rectangle.bottomhalf.inset.filled" : "sidebar.right", "Show sidebar") { reveal() }
+    }
+
+    /// A glass circle that brings a panel back.
+    private func panelButton(_ symbol: String, _ name: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 18))
                 .frame(width: 52, height: 52)
         }
         .tint(.primary)
         .glassEffect(.regular.interactive(), in: .circle)
-        .accessibilityLabel("Show sidebar")
+        .accessibilityLabel(name)
     }
 
     /// Back to the start page; with a sketch open, asks to save or discard it first.
@@ -469,11 +495,15 @@ struct StudioView: View {
     /// feature panel open).
     private var selectionOverlay: some View {
         HStack(spacing: 0) {
-            if split { Color.clear.frame(width: sideCover).allowsHitTesting(false) }
+            if split { Color.clear.frame(width: drawerCover).allowsHitTesting(false) }
             VStack(spacing: 0) {
                 HStack(alignment: .top, spacing: 10) {
-                    // On the Mac the drawer's header has it, unless the panels are away.
-                    if !docked && markupBase == nil && (!split || sidebarAway) { backButton }
+                    // On the Mac the editor's header has it, unless the editor is away: then it and
+                    // the button that brings the editor back sit under the window's buttons.
+                    if !docked && markupBase == nil && (!split || sidebarAway) { backButton.padding(.top, split ? windowButtons : 0) }
+                    if split && sidebarAway && markupBase == nil {
+                        panelButton("sidebar.left", "Show editor") { reveal() }.padding(.top, windowButtons)
+                    }
                     if !docked && design.sketch == nil && panel == nil && markupBase == nil && !design.selection.isEmpty {
                         SelectionPanel(design: design)
                             .transition(.scale(scale: 0.92, anchor: .topLeading).combined(with: .opacity))
@@ -482,13 +512,18 @@ struct StudioView: View {
                     if design.sketch == nil && markupBase == nil {
                         NavigationGizmo(handle: viewport).transition(.opacity)
                     }
+                    if split && !showAgent && markupBase == nil {
+                        panelButton("bubble.left.and.text.bubble.right", "Show chat") { revealAgent() }
+                    }
                 }
                 Spacer(minLength: 0)
             }
             .padding(margin)
             .frame(maxWidth: .infinity)
-            if !docked { Color.clear.frame(width: max(sidebarWidth + margin * 2 - sidebarOffset, 0)).allowsHitTesting(false) }
+            if split { Color.clear.frame(width: agentCover).allowsHitTesting(false) }
+            else if !docked { Color.clear.frame(width: max(sidebarWidth + margin * 2 - sidebarOffset, 0)).allowsHitTesting(false) }
         }
+        .ignoresSafeArea(.container, edges: split ? .top : [])
         .animation(.snappy(duration: 0.25), value: design.selection.isEmpty)
     }
 
@@ -555,19 +590,20 @@ struct StudioView: View {
                     .transition(.move(edge: .trailing).combined(with: .opacity))
             } else {
                 DrawerView(design: design, tab: $drawerTab, hide: hide,
-                       hideSymbol: docked ? "rectangle.bottomhalf.inset.filled" : split ? "sidebar.squares.left" : "sidebar.right",
+                       hideSymbol: docked ? "rectangle.bottomhalf.inset.filled" : split ? "sidebar.left" : "sidebar.right",
                        goHome: drawerBack, locked: sketchLock, undoPending: undoPending,
                            editFeature: { f in if let kind = DrawerView.editable(f) { open(kind, editing: f) } })
                     .transition(.move(edge: .leading).combined(with: .opacity))
             }
         }
+        .padding(.top, split ? windowButtons : 0)   // the window's buttons sit over the panel's top left corner
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .clipShape(.rect(cornerRadius: Theme.panelRadius, style: .continuous))
         .glassEffect(in: .rect(cornerRadius: Theme.panelRadius))
     }
 
     private var agentPanel: some View {
-        sketchGuard(AgentPanel(agent: agent, design: design, hide: hide, openSettings: settings,
+        sketchGuard(AgentPanel(agent: agent, design: design, hide: agentHide, openSettings: settings,
                                draft: $draft, focus: { composerFocused = true }, collapsed: agentCollapsed,
                                cameraClearance: max(cameraStrip - margin, 0)) { composer })
     }
@@ -777,6 +813,34 @@ struct StudioView: View {
 
     private func hide() { composerFocused = false; withAnimation(.spring) { showSidebar = false } }
     private func reveal() { withAnimation(.spring) { showSidebar = true } }
+    /// The Mac's agent hides and shows on its own; elsewhere it is part of the sidebar.
+    private var agentHide: (() -> Void)? { split ? { hideAgent() } : nil }
+    private func hideAgent() { composerFocused = false; withAnimation(.spring) { showAgent = false } }
+    private func revealAgent() { if split { withAnimation(.spring) { showAgent = true } } else { reveal() } }
+
+    /// The Mac: a strip over a panel's inner edge that drags to set its width, or far past its
+    /// narrowest to put it away.
+    private func widthHandle(drawer: Bool) -> some View {
+        let lo = Self.panelWidths.lowerBound, hi = Self.panelWidths.upperBound
+        func want(_ v: DragGesture.Value) -> Double {
+            let start = widthStart ?? Double(drawer ? drawerW : agentW)
+            widthStart = start
+            return start + (drawer ? 1 : -1) * v.translation.width
+        }
+        return Color.clear
+            .frame(width: 14)
+            .frame(maxHeight: .infinity)
+            .contentShape(.rect)
+            .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                .onChanged { v in
+                    let w = min(max(want(v), lo), hi)
+                    if drawer { drawerWidth = w } else { agentWidth = w }
+                }
+                .onEnded { v in
+                    if want(v) < lo - 90 { if drawer { hide() } else { hideAgent() } }
+                    widthStart = nil
+                })
+    }
 
     private func open(_ kind: FeatureKind, editing f: DesignModel.Feature?) {
         reveal()
@@ -791,8 +855,14 @@ struct StudioView: View {
 
     /// The 3D view runs under the sidebar but also extends this far past the screen's left edge,
     /// so its centre (where the camera looks) is the middle of the area the sidebar leaves open.
-    /// (On the Mac the panels on both sides are the same width, so it is already in the middle.)
-    private var reserved: CGFloat { docked || split ? 0 : max(sidebarWidth + margin - sidebarOffset, 0) }
+    /// (On the Mac: by how much wider the agent's side is than the editor's.)
+    private var reserved: CGFloat {
+        if docked { return 0 }
+        if split { return max(agentCover - drawerCover, 0) }
+        return max(sidebarWidth + margin - sidebarOffset, 0)
+    }
+    /// The Mac, when the editor covers more than the agent: the same past the right edge.
+    private var reservedTrailing: CGFloat { split ? max(drawerCover - agentCover, 0) : 0 }
     /// With the panels along the bottom, the 3D view runs this far past the screen's top edge so
     /// its centre is the middle of the area above the panels and tools.
     private var reservedBottom: CGFloat { dockVisible > 0 ? dockVisible + toolsBand : 0 }
@@ -802,7 +872,8 @@ struct StudioView: View {
         let s = sketcher.size
         // The Mac: between the two panels, above the tools.
         if split {
-            return CGRect(x: sideCover + 20, y: 60, width: max(s.width - sideCover * 2 - 40, 100), height: max(s.height - 150, 100))
+            let side = max(drawerCover, agentCover)   // the view runs past the narrower panel's edge by the difference
+            return CGRect(x: side + 20, y: 60, width: max(s.width - side * 2 - 40, 100), height: max(s.height - 150, 100))
         }
         let below = reservedBottom > 0 ? reservedBottom * 2 + 10 : 90
         return CGRect(x: reserved + 20, y: reservedBottom + 60, width: max(s.width - reserved * 2 - 40, 100), height: max(s.height - 60 - below, 100))

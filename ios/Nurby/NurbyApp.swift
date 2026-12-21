@@ -10,6 +10,10 @@ struct NurbyApp: App {
     var body: some Scene {
         WindowGroup {
             RootView(design: design, agent: agent)
+                #if targetEnvironment(macCatalyst)
+                .background(HiddenTitleBar())
+                .buttonStyle(FlatButtonStyle())
+                #endif
         }
         #if targetEnvironment(macCatalyst)
         .commands { NurbyCommands() }
@@ -186,3 +190,49 @@ private struct PushedAside: ViewModifier {
         content.visualEffect { effect, proxy in effect.offset(x: proxy.size.width * fraction) }
     }
 }
+
+#if targetEnvironment(macCatalyst)
+/// The main window has no title bar on the Mac: the studio's panels run up to the top of the
+/// window, with its close, minimise and zoom buttons over the editor's corner (as in Traces).
+private struct HiddenTitleBar: UIViewRepresentable {
+    func makeUIView(context: Context) -> UIView { Probe() }
+    func updateUIView(_ view: UIView, context: Context) {}
+
+    final class Probe: UIView, NSToolbarDelegate {
+        func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [.flexibleSpace] }
+        func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [.flexibleSpace] }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            isUserInteractionEnabled = false
+            guard let titlebar = window?.windowScene?.titlebar else { return }
+            titlebar.titleVisibility = .hidden
+            // An empty unified toolbar: it only makes the bar taller, which puts the window's
+            // buttons further in from the corner, inside the editor's rounded panel.
+            let toolbar = NSToolbar(identifier: "studio")
+            toolbar.delegate = self
+            toolbar.displayMode = .iconOnly
+            toolbar.allowsUserCustomization = false
+            titlebar.toolbar = toolbar
+            titlebar.toolbarStyle = .unified
+            titlebar.separatorStyle = .none
+        }
+    }
+}
+#endif
+
+#if targetEnvironment(macCatalyst)
+/// The Mac draws its own grey button behind every plain `Button`, under the app's glass and
+/// capsules (and wider than them). This is the look buttons have on iPhone and iPad instead: just
+/// the label, tinted unless it sets its own colour, dimmed while pressed or disabled.
+struct FlatButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(.tint)
+            .opacity(!enabled ? 0.35 : configuration.isPressed ? 0.55 : 1)
+            .contentShape(.rect)
+    }
+}
+#endif
