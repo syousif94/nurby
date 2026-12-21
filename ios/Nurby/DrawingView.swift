@@ -7,7 +7,8 @@ import simd
 struct DrawingView: View {
     let doc: DrawingDocument
     var goHome: () -> Void
-    @Environment(\.colorScheme) private var scheme
+    /// The viewer is always dark: a black sheet, like a CAD model space, whatever the app's appearance.
+    private let scheme = ColorScheme.dark
     @State private var showPanel = true
     @State private var fitted = false
     /// Counts taps on Fit (the layout that knows the open area does the fitting).
@@ -21,7 +22,7 @@ struct DrawingView: View {
             let narrow = geo.size.width < 700
             let side = !narrow && showPanel
             ZStack {
-                Theme.ground(scheme).ignoresSafeArea()
+                DrawingCanvas.ground.ignoresSafeArea()
                 DrawingCanvas(doc: doc, scheme: scheme)
                     .onGeometryChange(for: CGSize.self) { $0.size } action: { doc.size = $0 }
                     .ignoresSafeArea()
@@ -57,6 +58,7 @@ struct DrawingView: View {
             .onChange(of: fits) { withAnimation(.snappy) { doc.fit(in: open(geo, narrow: narrow)) } }
         }
         .statusBarHidden(true)
+        .environment(\.colorScheme, .dark)
     }
 
     /// The part of the canvas (which runs under the safe areas) that the bars and the panel leave open.
@@ -160,7 +162,7 @@ struct DrawingView: View {
                     }
                     ForEach(doc.measures) { m in
                         HStack(spacing: 8) {
-                            Image(systemName: m.kind == .distance ? "ruler" : "angle").foregroundStyle(Theme.accent).frame(width: 22)
+                            Image(systemName: m.kind == .distance ? "ruler" : "angle").foregroundStyle(DrawingCanvas.measure).frame(width: 22)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(doc.title(m)).font(.subheadline.weight(.semibold)).monospacedDigit().textSelection(.enabled)
                                 Text(doc.detail(m)).font(.caption).monospacedDigit().foregroundStyle(.secondary)
@@ -242,15 +244,19 @@ struct DrawingCanvas: View {
     let scheme: ColorScheme
 
     static let snapColor = Color.orange
+    /// The sheet: black.
+    static let ground = Color.black
+    /// Measurements: a bright cyan-blue that carries on black.
+    static let measure = Color(hex: 0x4CC2FF)
 
     /// A DXF colour on the app's ground: the file's default is the foreground, and colours too close to
     /// the ground (yellow on Day, navy on Nord) are pulled towards it.
     static func color(_ c: UInt32, _ scheme: ColorScheme) -> Color {
-        if c == DrawingData.defaultColor { return scheme == .dark ? Color(hex: 0xECEFF4) : Color(hex: 0x2E3440) }
+        if c == DrawingData.defaultColor { return scheme == .dark ? Color(hex: 0xF2F4F7) : Color(hex: 0x2E3440) }
         var r = Double((c >> 16) & 0xFF) / 255, g = Double((c >> 8) & 0xFF) / 255, b = Double(c & 0xFF) / 255
         let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
-        if scheme == .dark, lum < 0.3 {
-            let k = (0.3 - lum) / 0.3 * 0.6
+        if scheme == .dark, lum < 0.35 {
+            let k = (0.35 - lum) / 0.35 * 0.7
             r += (1 - r) * k; g += (1 - g) * k; b += (1 - b) * k
         } else if scheme != .dark, lum > 0.55 {
             let k = 0.55 / lum * 0.85
@@ -262,10 +268,11 @@ struct DrawingCanvas: View {
     var body: some View {
         Canvas { ctx, size in
             let data = doc.data, ppm = doc.ppm
+            grid(&ctx, size)
             var model = ctx
             model.concatenate(doc.transform)
             for b in data.batches where !doc.hidden.contains(b.layer) {
-                model.stroke(b.path, with: .color(Self.color(b.color, scheme)), style: StrokeStyle(lineWidth: 1.2 / ppm, lineCap: .round, lineJoin: .round))
+                model.stroke(b.path, with: .color(Self.color(b.color, scheme)), style: StrokeStyle(lineWidth: 1.1 / ppm, lineCap: .round, lineJoin: .round))
             }
             let view = CGRect(origin: .zero, size: size)
             for i in data.dots {
@@ -311,11 +318,11 @@ struct DrawingCanvas: View {
                 let s = doc.screen(a.at)
                 if let b = doc.pointer, b.at != a.at {
                     var l = Path(); l.move(to: s); l.addLine(to: doc.screen(b.at))
-                    ctx.stroke(l, with: .color(Theme.accent), style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+                    ctx.stroke(l, with: .color(Self.measure), style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
                     let e = doc.screen(b.at)
-                    pill(&ctx, doc.length(simd_distance(a.at, b.at)), at: CGPoint(x: (s.x + e.x) / 2, y: (s.y + e.y) / 2), color: Theme.accent)
+                    pill(&ctx, doc.length(simd_distance(a.at, b.at)), at: CGPoint(x: (s.x + e.x) / 2, y: (s.y + e.y) / 2), color: Self.measure)
                 }
-                ctx.fill(Path(ellipseIn: CGRect(x: s.x - 4, y: s.y - 4, width: 8, height: 8)), with: .color(Theme.accent))
+                ctx.fill(Path(ellipseIn: CGRect(x: s.x - 4, y: s.y - 4, width: 8, height: 8)), with: .color(Self.measure))
             }
             if doc.holding, let h = doc.pointer {
                 let s = doc.screen(h.at)
@@ -323,11 +330,32 @@ struct DrawingCanvas: View {
                 for (dx, dy) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
                     x.move(to: CGPoint(x: s.x + 10 * dx, y: s.y + 10 * dy)); x.addLine(to: CGPoint(x: s.x + 70 * dx, y: s.y + 70 * dy))
                 }
-                ctx.stroke(x, with: .color(Theme.accent.opacity(0.9)), lineWidth: 1.5)
+                ctx.stroke(x, with: .color(Self.measure.opacity(0.9)), lineWidth: 1.5)
             }
             for snap in [doc.first, doc.pointer].compactMap({ $0 }) { marker(&ctx, snap) }
         }
         .allowsHitTesting(false)
+    }
+
+    /// A faint grid that keeps to round steps (1, 10, 100… mm) as the view zooms: fine lines at least 14 pt
+    /// apart, every tenth a little stronger, and the drawing's origin axes stronger still.
+    private func grid(_ ctx: inout GraphicsContext, _ size: CGSize) {
+        guard doc.ppm > 0, size.width > 0 else { return }
+        let step = pow(10, ceil(log10(14 / doc.ppm)))
+        let lo = doc.point(CGPoint(x: 0, y: size.height)), hi = doc.point(CGPoint(x: size.width, y: 0))
+        var fine = Path(), strong = Path(), axes = Path()
+        func add(_ k: Double, to x: Bool) {
+            let v = k * step
+            let a = x ? doc.screen(P2(v, lo.y)) : doc.screen(P2(lo.x, v)), b = x ? doc.screen(P2(v, hi.y)) : doc.screen(P2(hi.x, v))
+            if k == 0 { axes.move(to: a); axes.addLine(to: b) }
+            else if k.truncatingRemainder(dividingBy: 10) == 0 { strong.move(to: a); strong.addLine(to: b) }
+            else { fine.move(to: a); fine.addLine(to: b) }
+        }
+        for k in stride(from: (lo.x / step).rounded(.up), through: (hi.x / step).rounded(.down), by: 1) { add(k, to: true) }
+        for k in stride(from: (lo.y / step).rounded(.up), through: (hi.y / step).rounded(.down), by: 1) { add(k, to: false) }
+        ctx.stroke(fine, with: .color(.white.opacity(0.045)), lineWidth: 1)
+        ctx.stroke(strong, with: .color(.white.opacity(0.1)), lineWidth: 1)
+        ctx.stroke(axes, with: .color(.white.opacity(0.2)), lineWidth: 1)
     }
 
     /// The sketcher's snap marker: a shape for what was caught, its name, dashed guides.
@@ -371,13 +399,13 @@ struct DrawingCanvas: View {
         let t = ctx.resolve(Text(text).font(.caption.monospacedDigit().weight(.semibold)).foregroundStyle(color))
         let sz = t.measure(in: CGSize(width: 400, height: 40))
         let box = CGRect(x: p.x - sz.width / 2 - 7, y: p.y - sz.height / 2 - 3, width: sz.width + 14, height: sz.height + 6)
-        ctx.fill(Path(roundedRect: box, cornerRadius: box.height / 2, style: .continuous), with: .color(Theme.ground(scheme).opacity(0.92)))
-        ctx.stroke(Path(roundedRect: box, cornerRadius: box.height / 2, style: .continuous), with: .color(color.opacity(0.35)), lineWidth: 1)
+        ctx.fill(Path(roundedRect: box, cornerRadius: box.height / 2, style: .continuous), with: .color(Self.ground.opacity(0.88)))
+        ctx.stroke(Path(roundedRect: box, cornerRadius: box.height / 2, style: .continuous), with: .color(color.opacity(0.55)), lineWidth: 1)
         ctx.draw(t, at: p)
     }
 
     private func draw(_ m: DrawingMeasure, in ctx: inout GraphicsContext) {
-        let blue = Theme.accent
+        let blue = Self.measure
         switch m.kind {
         case .distance:
             let a = doc.screen(m.p[0]), b = doc.screen(m.p[1])

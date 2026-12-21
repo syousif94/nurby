@@ -218,7 +218,7 @@ reference's), a DIMENSION draws its block; what isn't drawn (HATCH…) is counte
 Distance (two points by taps, or one drag from the first to the second) and Angle (two lines). Distance points snap like the sketcher's
 (`DrawingDocument.snap`): the nearest of end, centre, crossing, midpoint > perpendicular from the first point > on curve > level / upright with the first
 point; same orange markers, labels, dashed guides and haptic tick. Curves are found through a grid (`DrawingData.Grid`) and drawn as one
-`Path` per layer and colour under the view transform. Mouse / trackpad: drag pans (Select, Angle), a trackpad scroll pans, a mouse wheel
+`Path` per layer and colour under the view transform. The viewer is always dark (`DrawingCanvas.ground` black, dark glass, a faint 1/10/100 mm grid with the origin axes, measurements in `DrawingCanvas.measure`), whatever the app's appearance. Mouse / trackpad: drag pans (Select, Angle), a trackpad scroll pans, a mouse wheel
 and pinch zoom about the pointer, hover shows the snap, Esc cancels. Layer rows have eye toggles. A file with no unit shows its numbers as they are.
 Tests: `cargo test -p nurby-core drawing`.
 Not yet: arcs in the touch sketcher,
