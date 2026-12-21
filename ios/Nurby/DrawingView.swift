@@ -157,7 +157,7 @@ struct DrawingView: View {
                 }
                 section("Measurements", action: doc.measures.count > 1 ? ("Clear", { doc.measures = [] }) : nil) {
                     if doc.measures.isEmpty {
-                        Text("Choose Distance and pick two points, or Angle and pick two lines. Points catch ends, middles, centres and crossings.")
+                        Text("Choose Distance and pick two points, or Angle and pick two lines. Red crosses mark the ends, middles, centres and crossings a point catches; tap one on a selected curve to measure from it.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     ForEach(doc.measures) { m in
@@ -244,6 +244,8 @@ struct DrawingCanvas: View {
     let scheme: ColorScheme
 
     static let snapColor = Color.orange
+    /// The crosses on places a measurement can start from.
+    static let markColor = Color(hex: 0xFF453A)
     /// The sheet: black.
     static let ground = Color.black
     /// Measurements: a bright cyan-blue that carries on black.
@@ -332,6 +334,14 @@ struct DrawingCanvas: View {
                 }
                 ctx.stroke(x, with: .color(Self.measure.opacity(0.9)), lineWidth: 1.5)
             }
+            // Where a measurement can start: small red crosses.
+            var crosses = Path()
+            for mark in doc.marks {
+                let s = doc.screen(mark.at)
+                crosses.move(to: CGPoint(x: s.x - 4, y: s.y - 4)); crosses.addLine(to: CGPoint(x: s.x + 4, y: s.y + 4))
+                crosses.move(to: CGPoint(x: s.x - 4, y: s.y + 4)); crosses.addLine(to: CGPoint(x: s.x + 4, y: s.y - 4))
+            }
+            ctx.stroke(crosses, with: .color(Self.markColor), style: StrokeStyle(lineWidth: 1.75, lineCap: .round))
             for snap in [doc.first, doc.pointer].compactMap({ $0 }) { marker(&ctx, snap) }
         }
         .allowsHitTesting(false)
@@ -518,7 +528,9 @@ struct DrawingTouchLayer: UIViewRepresentable {
         @objc func tap(_ g: UITapGestureRecognizer) {
             let at = g.location(in: g.view)
             switch doc.tool {
-            case .select: doc.picked = doc.curve(at: at)
+            case .select:
+                // A cross on the picked entity starts a distance from there.
+                if let m = doc.mark(at: at) { ticks.selectionChanged(); doc.measure(from: m) } else { doc.picked = doc.curve(at: at) }
             case .distance:
                 doc.place(doc.snap(at, from: doc.first?.at))
                 doc.pointer = nil

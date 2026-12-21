@@ -42,9 +42,19 @@ struct DrawingData: Sendable {
         }
         var middle: P2? {
             switch kind {
-            case .line: (a + b) / 2
-            case .arc: arcPoint(start + sweep / 2)
-            default: nil
+            case .line: return (a + b) / 2
+            case .arc: return arcPoint(start + sweep / 2)
+            case .path:
+                // Half way along an open one (a spline, an ellipse's arc).
+                if closed || pts.count < 2 { return nil }
+                var left = length / 2
+                for (p, q) in zip(pts, pts.dropFirst()) {
+                    let d = simd_distance(p, q)
+                    if d >= left, d > 0 { return p + (q - p) * (left / d) }
+                    left -= d
+                }
+                return pts.last
+            default: return nil
             }
         }
         var length: Double {
@@ -449,37 +459,14 @@ struct DrawingMeasure: Identifiable, Codable, Equatable {
         func nearest(_ ps: [P2], within r: Double) -> P2? { ps.filter { px($0) < r }.min { px($0) < px($1) } }
         let near = candidates(raw, px: 16).map { data.curves[$0] }
 
-        // The pieces close to the pointer (a sampled path gives only its segments nearby), nearest first.
-        let reach = 16 / ppm
-        var pieces: [(Piece, Double)] = []
-        for c in near {
-            switch c.kind {
-            case .line: pieces.append((.segment(c.a, c.b), simd_distance(DrawingData.Curve.nearest(raw, c.a, c.b), raw)))
-            case .arc, .circle:
-                if let q = c.nearest(raw) { pieces.append((.arc(c), simd_distance(q, raw))) }
-            case .path:
-                for (a, b) in zip(c.pts, c.pts.dropFirst()) {
-                    let d = simd_distance(DrawingData.Curve.nearest(raw, a, b), raw)
-                    if d < reach { pieces.append((.segment(a, b), d)) }
-                }
-            case .point: break
-            }
-        }
-        let close = pieces.filter { $0.1 < reach }.sorted { $0.1 < $1.1 }.prefix(16).map(\.0)
-        var crossings: [P2] = []
-        for i in close.indices { for j in close.indices where j > i { crossings += close[i].crossings(close[j]) } }
         // Exact places: the nearest one wins, and of two about as near, an end before a centre before a
         // crossing before a middle (so the heart of a small symbol isn't lost to the ends around it).
-        var places: [(P2, DrawingSnap.Kind, Double)] = []
-        func offer(_ ps: [P2], _ kind: DrawingSnap.Kind, within r: Double, handicap: Double) {
-            places += ps.filter { px($0) < r }.map { ($0, kind, px($0) + handicap) }
+        let reach: [DrawingSnap.Kind: (within: Double, handicap: Double)] = [.end: (14, 0), .center: (14, 1), .intersection: (12, 2), .middle: (12, 3)]
+        let exact = places(near: raw, reach: 16).compactMap { p -> (P2, DrawingSnap.Kind, Double)? in
+            guard let r = reach[p.kind], px(p.at) < r.within else { return nil }
+            return (p.at, p.kind, px(p.at) + r.handicap)
         }
-        offer(near.flatMap(\.ends), .end, within: 14, handicap: 0)
-        offer(near.filter { $0.kind == .arc || $0.kind == .circle }.map(\.a), .center, within: 14, handicap: 1)
-        offer(crossings, .intersection, within: 12, handicap: 2)
-        // Short curves keep their ends reachable: a middle only counts where it is clear of them.
-        offer(near.filter { $0.length * ppm > 30 }.compactMap(\.middle), .middle, within: 12, handicap: 3)
-        if let best = places.min(by: { $0.2 < $1.2 }) { return DrawingSnap(at: best.0, kind: best.1) }
+        if let best = exact.min(by: { $0.2 < $1.2 }) { return DrawingSnap(at: best.0, kind: best.1) }
 
         if let from {
             let feet: [P2] = near.compactMap { c in
@@ -507,6 +494,74 @@ struct DrawingMeasure: Identifiable, Codable, Equatable {
             if level != upright { return DrawingSnap(at: level ? P2(raw.x, from.y) : P2(from.x, raw.y), kind: .aligned, guides: [from]) }
         }
         return DrawingSnap(at: raw, kind: .free)
+    }
+
+    /// Every exact place within `px` screen points of `raw`: ends (a polyline's corners), centres, crossings and middles.
+    func places(near raw: P2, reach px: Double) -> [(at: P2, kind: DrawingSnap.Kind)] {
+        let near = candidates(raw, px: px).map { data.curves[$0] }
+        // The pieces close to the point (a sampled path gives only its segments nearby), nearest first.
+        let reach = px / ppm
+        var pieces: [(Piece, Double)] = []
+        for c in near {
+            switch c.kind {
+            case .line: pieces.append((.segment(c.a, c.b), simd_distance(DrawingData.Curve.nearest(raw, c.a, c.b), raw)))
+            case .arc, .circle:
+                if let q = c.nearest(raw) { pieces.append((.arc(c), simd_distance(q, raw))) }
+            case .path:
+                for (a, b) in zip(c.pts, c.pts.dropFirst()) {
+                    let d = simd_distance(DrawingData.Curve.nearest(raw, a, b), raw)
+                    if d < reach { pieces.append((.segment(a, b), d)) }
+                }
+            case .point: break
+            }
+        }
+        let close = pieces.filter { $0.1 < reach }.sorted { $0.1 < $1.1 }.prefix(px > 20 ? 48 : 16).map(\.0)
+        var crossings: [P2] = []
+        for i in close.indices { for j in close.indices where j > i { crossings += close[i].crossings(close[j]) } }
+        var out: [(at: P2, kind: DrawingSnap.Kind)] = near.flatMap(\.ends).map { ($0, .end) }
+        out += near.filter { $0.kind == .arc || $0.kind == .circle }.map { ($0.a, .center) }
+        out += crossings.map { ($0, .intersection) }
+        // Short curves keep their ends reachable: a middle only counts where it is clear of them.
+        out += near.filter { $0.length * ppm > 30 }.compactMap(\.middle).map { ($0, .middle) }
+        return out.filter { simd_distance($0.at, raw) * ppm < px }
+    }
+
+    /// The places a measurement can start from, shown as red crosses: around the pointer with Distance,
+    /// on the picked entity with Select (where a tap on one starts a distance from it).
+    var marks: [DrawingSnap] {
+        var found: [(at: P2, kind: DrawingSnap.Kind)] = []
+        switch tool {
+        case .distance:
+            if let p = pointer { found = places(near: p.at, reach: 90) }
+        case .select:
+            guard let p = picked, data.curves.indices.contains(p) else { break }
+            for c in data.curves[data.pieces(of: p)].prefix(400) {
+                found += c.ends.map { ($0, .end) }
+                if c.kind == .arc || c.kind == .circle { found.append((c.a, .center)) }
+                if let mid = c.middle { found.append((mid, .middle)) }
+            }
+        case .angle: break
+        }
+        // One cross a spot (a polyline's pieces share their corners).
+        var seen = Set<SIMD2<Int>>()
+        return found.compactMap { f in
+            let s = screen(f.at)
+            return seen.insert(SIMD2(Int((s.x / 3).rounded()), Int((s.y / 3).rounded()))).inserted ? DrawingSnap(at: f.at, kind: f.kind) : nil
+        }
+    }
+
+    /// The red cross under a tap, if one is within reach.
+    func mark(at s: CGPoint) -> DrawingSnap? {
+        let raw = point(s)
+        return marks.filter { simd_distance($0.at, raw) * ppm < 12 }.min { simd_distance($0.at, raw) < simd_distance($1.at, raw) }
+    }
+
+    /// Start a distance from `snap` (a picked entity's cross tapped with Select).
+    func measure(from snap: DrawingSnap) {
+        tool = .distance
+        cancelPending()
+        picked = nil
+        first = snap
     }
 
     /// A straight piece or an arc, to cross with another.
