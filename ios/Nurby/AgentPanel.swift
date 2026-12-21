@@ -5,7 +5,7 @@ import SwiftUI
 struct AgentPanel<Footer: View>: View {
     @Bindable var agent: AgentSession
     let design: DesignModel
-    /// Puts the panel away (the Mac, where it has its own side): a button at the header's end.
+    /// Puts the panel away (the Mac's `HoverChat`): a button at the header's end.
     var hide: (() -> Void)?
     var openSettings: () -> Void
     @Binding var draft: String
@@ -16,6 +16,8 @@ struct AgentPanel<Footer: View>: View {
     /// Room kept on the right for a camera that the panel runs past (`StudioView.cameraStrip`),
     /// so the composer and the intro stay out from under it.
     var cameraClearance: CGFloat = 0
+    /// No glass of its own: the Mac's `HoverChat` draws it.
+    var bare = false
     @ViewBuilder var footer: Footer
     /// Tool rows opened to show their arguments and result.
     @State private var expanded: Set<UUID> = []
@@ -61,7 +63,7 @@ struct AgentPanel<Footer: View>: View {
             }
         }
         .clipShape(.rect(cornerRadius: Theme.panelRadius, style: .continuous))
-        .glassEffect(in: .rect(cornerRadius: Theme.panelRadius))
+        .glassEffect(bare ? .identity : .regular, in: .rect(cornerRadius: Theme.panelRadius))
         .sheet(isPresented: $managing, onDismiss: { Task { await agent.refreshProxyStatus() } }) {
             if let key = agent.proxyAccount?.key { AIProxyManageView(server: agent.proxyServer, key: key) }
         }
@@ -132,7 +134,7 @@ struct AgentPanel<Footer: View>: View {
             }
             Button(action: openSettings) { HeaderIcon(symbol: "gearshape") }.accessibilityLabel("Settings")
             if let hide {
-                Button(action: hide) { HeaderIcon(symbol: "sidebar.right") }.accessibilityLabel("Hide chat")
+                Button(action: hide) { HeaderIcon(symbol: "chevron.down") }.accessibilityLabel("Hide chat")
             }
         }
         .frame(minHeight: 34)

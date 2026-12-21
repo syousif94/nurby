@@ -39,10 +39,13 @@ After each change: build, commit, and deploy to SelfStore if it is running here 
   content blocks (thinking included) on the assistant message as `_anthropic` to send back unchanged
   (`_`-prefixed keys are stripped for OpenRouter). The agent calls exactly SolidCraft's MCP tools. No private agent API: the UI runs the same engine commands.
 
-- Mac (`StudioView.split`, window wider than tall): the editor is down the left side and the agent down the right, each from the top of
-  the window to just above the tools, which sit centred along the bottom under both. Each
-  panel hides on its own (`showSidebar` = the editor, `showAgent`; a glass button top left / top right brings it back) and its inner
-  edge drags to set its width (`macDrawerWidth` / `macAgentWidth`, `widthHandle`). Same in Traces. The drawer's sections are
+- Mac (`StudioView.split`, window wider than tall and at least 760 pt wide): the editor is down the left side, from the top of the window
+  to just above the tools, which sit centred along the bottom. It hides (`showSidebar`; a glass button top left brings it back) and its
+  inner edge drags to set its width (`macDrawerWidth`, `widthHandle`). The agent is a Chat button in the bottom right corner, above the
+  tools' row, that morphs into the chat (`HoverChat`, half the window's height; same struct in Traces) on hover and shrinks when the
+  pointer leaves; a turn starting (`busy`), a click or `revealAgent` pins it open until the header's chevron hides it, and a draft or an
+  open menu keeps it from closing. Its left side drags to set the width (`macChatWidth`). Panels use the Mac window's corner radius there
+  (`Theme.panelRadius` 16, measured on macOS 27; 40 on iPhone and iPad). The drawer's sections are
   `GlassTabs` (`Theme.swift`, same in Traces), not a segmented picker.
 - Mac window (`HiddenTitleBar` in NurbyApp.swift): no title, and an empty unified toolbar whose only job is to move the window's
   buttons in from the corner, into the editor's rounded panel (the panel keeps `windowButtons` clear at its top). The main window's

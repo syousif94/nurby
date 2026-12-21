@@ -15,7 +15,14 @@ enum Theme {
     static func selectedRow(_ scheme: ColorScheme) -> Color {
         scheme == .dark ? .white.opacity(0.09) : .black.opacity(0.055)
     }
+    /// The studio's floating glass panels; on the Mac, the corner radius of its windows (macOS 27).
+    #if targetEnvironment(macCatalyst)
+    static let panelRadius: CGFloat = 16
+    static let composerRadius: CGFloat = 14
+    #else
     static let panelRadius: CGFloat = 40
+    static let composerRadius: CGFloat = 26
+    #endif
     static let rowRadius: CGFloat = 11
 }
 

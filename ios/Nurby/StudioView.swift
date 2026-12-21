@@ -9,8 +9,9 @@ import UIKit
 /// drags to resize them (40–70% of the screen each, 80–95% on a small screen; the row scrolls when they don't fit), and
 /// their top edge drags to resize, or down to put them away; the tools above them drag the same
 /// way. What is selected shows beside the tools there (top left with the side sidebar). Pen markup freezes the view and draws on it.
-/// On the Mac (window wider than tall, `split`) the editor is on the left and the agent on the right, each
-/// from the top of the window down to the tools, which sit centred along the bottom under both. Each panel hides on its own and its inner edge drags to set its width.
+/// On the Mac (window wider than tall, `split`) the editor is on the left, from the top of the window down to the
+/// tools, which sit centred along the bottom; it hides, and its inner edge drags to set its width. The agent is a
+/// Chat button in the bottom right corner that grows into the chat (`HoverChat`).
 struct StudioView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.horizontalSizeClass) private var hSize
@@ -19,11 +20,12 @@ struct StudioView: View {
     var goHome: () -> Void
     var openSettings: () -> Void
     @State private var showSidebar = true
-    /// The Mac's layout: the agent hides on its own (`showSidebar` is then the editor alone).
-    @State private var showAgent = true
-    /// The Mac's panel widths, set by dragging their inner edges.
+    /// The Mac's chat (`HoverChat`): open, and held open after the pointer leaves.
+    @State private var chatOpen = false
+    @State private var chatPinned = false
+    /// The Mac's panel widths, set by dragging their edges.
     @AppStorage("macDrawerWidth") private var drawerWidth = 300.0
-    @AppStorage("macAgentWidth") private var agentWidth = 380.0
+    @AppStorage("macChatWidth") private var chatWidth = 480.0
     @State private var widthStart: Double?
     @State private var drawerTab: DrawerTab = .features
     @State private var draft = ""
@@ -86,21 +88,28 @@ struct StudioView: View {
     #else
     private let mac = false
     #endif
-    /// The Mac's layout: editor left (above the tools), agent right (the full height).
-    private var split: Bool { mac && !docked && layoutSize.width >= 1000 }
-    /// The Mac's panel widths as shown: what was dragged, held to what the window has room for.
+    /// The Mac's layout: editor left (above the bar), the chat growing out of a button bottom right.
+    private var split: Bool { mac && !docked && layoutSize.width >= 760 }
+    /// The editor's width on the Mac as shown: what was dragged, held to what the window has room for.
     private var drawerW: CGFloat { min(max(drawerWidth, Self.panelWidths.lowerBound), max(screen.width * 0.36, Self.panelWidths.lowerBound)) }
-    private var agentW: CGFloat { min(max(agentWidth, Self.panelWidths.lowerBound), max(screen.width * 0.36, Self.panelWidths.lowerBound)) }
     private static var panelWidths: ClosedRange<Double> { 240...560 }
-    /// The width each panel covers in the Mac's layout (0 when put away).
+    /// The width the editor covers in the Mac's layout (0 when put away).
     private var drawerCover: CGFloat { split && showSidebar ? drawerW + margin * 2 : 0 }
-    private var agentCover: CGFloat { split && showAgent ? agentW + margin * 2 : 0 }
+    /// The Mac's chat: half the window's height, held to what is above the bar.
+    private var chatHeight: CGFloat { min(max((screen.height * 0.5).rounded(), 320), max(screen.height - 14 - 56 - gap - margin, 200)) }
+    /// The room right of the editor.
+    private var chatRoom: CGFloat { screen.width - max(drawerCover, margin) - margin }
+    /// How far what shows just above the middle of the bar moves up: over the open chat, when it reaches that far in.
+    private var chatLift: CGFloat {
+        let left = screen.width - margin - HoverChat<EmptyView>.shown(chatWidth, max: chatRoom)
+        return split && chatOpen && left < screen.width / 2 + 220 ? chatHeight + gap : 0
+    }
     /// The window's buttons (close, minimise, zoom) sit over the top left corner on the Mac.
     private let windowButtons: CGFloat = 26
     /// How much of the 3D view's width is open, for framing the part.
     private var viewShare: CGFloat {
         guard split, screen.width > 0 else { return 0.9 }
-        return max(0.9 * (screen.width - drawerCover - agentCover) / (screen.width + abs(drawerCover - agentCover)), 0.2)
+        return max(0.9 * (screen.width - drawerCover) / (screen.width + drawerCover), 0.2)
     }
     /// A sketch or a feature panel is open: the agent shrinks to its composer.
     private var editing: Bool { design.sketch != nil || panel != nil }
@@ -220,7 +229,7 @@ struct StudioView: View {
             }
 
             // The tools, centred in the part of the screen the sidebar leaves (on the Mac, in the
-            // middle of the window: both panels end above them).
+            // middle of the window: the editor and the chat end above them).
             HStack(spacing: 0) {
                 VStack {
                     Spacer()
@@ -250,7 +259,6 @@ struct StudioView: View {
             // left inset there is the Duo's strip for a camera that sits at its top (or on the
             // other side), never down by the tools.
             .ignoresSafeArea(.container, edges: docked ? .horizontal : [.leading, .bottom])
-            .animation(.spring(duration: 0.35), value: agentCover)
 
             if docked { toolsGrip }
 
@@ -262,23 +270,18 @@ struct StudioView: View {
                 // a safe-area-bound parent can't reach past it (it would clip and centre short).
                 dock.ignoresSafeArea(.container, edges: .horizontal)
             } else if split {
-                // The Mac: the editor down the left side and the agent down the right, each from the
-                // top of the window to the tools. Each one's inner edge drags to set its
-                // width (far enough in, to put it away).
+                // The Mac: the editor down the left side, from the top of the window to the tools (its inner
+                // edge drags to set its width; far enough in, to put it away), and the chat bottom right.
                 HStack(spacing: 0) {
                     editor
                         .frame(width: drawerW)
-                        .overlay(alignment: .trailing) { widthHandle(drawer: true).offset(x: margin + 4) }
+                        .overlay(alignment: .trailing) { widthHandle.offset(x: margin + 4) }
                         .padding(EdgeInsets(top: margin, leading: margin, bottom: 14 + 56 + gap, trailing: margin))
                         .offset(x: showSidebar ? 0 : -(drawerW + margin * 2 + 16))
                     Spacer(minLength: 0)
-                    agentPanel
-                        .frame(width: agentW)
-                        .overlay(alignment: .leading) { widthHandle(drawer: false).offset(x: -margin - 4) }
-                        .padding(EdgeInsets(top: margin, leading: margin, bottom: 14 + 56 + gap, trailing: margin))
-                        .offset(x: showAgent ? 0 : agentW + margin * 2 + 16)
                 }
                 .ignoresSafeArea(.container, edges: [.horizontal, .top])
+                hoverChat
             } else {
                 HStack(spacing: 0) {
                     Spacer(minLength: 0)
@@ -409,7 +412,7 @@ struct StudioView: View {
     @ViewBuilder private var tools: some View {
         if let sketch = design.sketch {
             SketchBar(design: design, sketch: sketch, controller: sketcher, blocked: toolsAxis == .vertical,
-                      cancel: { leaveSketch() }, extrude: extrudeFromSketch)
+                      cancel: { leaveSketch() }, extrude: extrudeFromSketch, hintLift: chatLift)
         } else {
             // A resize that starts on a tool doesn't run it when the finger lifts.
             OperationsBar(design: design, blocked: toolsAxis == .vertical, feature: { open($0, editing: nil) }) { prompt in
@@ -510,16 +513,12 @@ struct StudioView: View {
                     if design.sketch == nil && markupBase == nil {
                         NavigationGizmo(handle: viewport).transition(.opacity)
                     }
-                    if split && !showAgent && markupBase == nil {
-                        panelButton("bubble.left.and.text.bubble.right", "Show chat") { revealAgent() }
-                    }
                 }
                 Spacer(minLength: 0)
             }
             .padding(margin)
             .frame(maxWidth: .infinity)
-            if split { Color.clear.frame(width: agentCover).allowsHitTesting(false) }
-            else if !docked { Color.clear.frame(width: max(sidebarWidth + margin * 2 - sidebarOffset, 0)).allowsHitTesting(false) }
+            if !docked && !split { Color.clear.frame(width: max(sidebarWidth + margin * 2 - sidebarOffset, 0)).allowsHitTesting(false) }
         }
         .ignoresSafeArea(.container, edges: split ? .top : [])
         .animation(.snappy(duration: 0.25), value: design.selection.isEmpty)
@@ -603,7 +602,20 @@ struct StudioView: View {
     private var agentPanel: some View {
         sketchGuard(AgentPanel(agent: agent, design: design, hide: agentHide, openSettings: settings,
                                draft: $draft, focus: { composerFocused = true }, collapsed: agentCollapsed,
-                               cameraClearance: max(cameraStrip - margin, 0)) { composer })
+                               cameraClearance: max(cameraStrip - margin, 0), bare: split) { composer })
+    }
+
+    /// The Mac's chat, in the bottom right corner, level with the bottom of the panel on the left.
+    private var hoverChat: some View {
+        VStack(spacing: 0) {
+            Spacer(minLength: 0)
+            HoverChat(open: $chatOpen, pinned: $chatPinned, width: $chatWidth, maxWidth: chatRoom, height: chatHeight,
+                      busy: agent.busy, drafting: !draft.isEmpty || !images.isEmpty) { agentPanel }
+        }
+        .padding(.bottom, 14 + 56 + gap)
+        .padding(.trailing, margin)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .ignoresSafeArea(.container, edges: [.horizontal, .top])
     }
 
     // MARK: Bottom panels
@@ -811,19 +823,19 @@ struct StudioView: View {
 
     private func hide() { composerFocused = false; withAnimation(.spring) { showSidebar = false } }
     private func reveal() { withAnimation(.spring) { showSidebar = true } }
-    /// The Mac's agent hides and shows on its own; elsewhere it is part of the sidebar.
+    /// The Mac's chat opens and closes on its own; elsewhere it is part of the sidebar.
     private var agentHide: (() -> Void)? { split ? { hideAgent() } : nil }
-    private func hideAgent() { composerFocused = false; withAnimation(.spring) { showAgent = false } }
-    private func revealAgent() { if split { withAnimation(.spring) { showAgent = true } } else { reveal() } }
+    private func hideAgent() { composerFocused = false; chatPinned = false; chatOpen = false }
+    private func revealAgent() { if split { chatPinned = true; chatOpen = true } else { reveal() } }
 
     /// The Mac: a strip over a panel's inner edge that drags to set its width, or far past its
     /// narrowest to put it away.
-    private func widthHandle(drawer: Bool) -> some View {
+    private var widthHandle: some View {
         let lo = Self.panelWidths.lowerBound, hi = Self.panelWidths.upperBound
         func want(_ v: DragGesture.Value) -> Double {
-            let start = widthStart ?? Double(drawer ? drawerW : agentW)
+            let start = widthStart ?? Double(drawerW)
             widthStart = start
-            return start + (drawer ? 1 : -1) * v.translation.width
+            return start + v.translation.width
         }
         return Color.clear
             .frame(width: 14)
@@ -831,11 +843,10 @@ struct StudioView: View {
             .contentShape(.rect)
             .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
                 .onChanged { v in
-                    let w = min(max(want(v), lo), hi)
-                    if drawer { drawerWidth = w } else { agentWidth = w }
+                    drawerWidth = min(max(want(v), lo), hi)
                 }
                 .onEnded { v in
-                    if want(v) < lo - 90 { if drawer { hide() } else { hideAgent() } }
+                    if want(v) < lo - 90 { hide() }
                     widthStart = nil
                 })
     }
@@ -853,14 +864,12 @@ struct StudioView: View {
 
     /// The 3D view runs under the sidebar but also extends this far past the screen's left edge,
     /// so its centre (where the camera looks) is the middle of the area the sidebar leaves open.
-    /// (On the Mac: by how much wider the agent's side is than the editor's.)
     private var reserved: CGFloat {
-        if docked { return 0 }
-        if split { return max(agentCover - drawerCover, 0) }
+        if docked || split { return 0 }
         return max(sidebarWidth + margin - sidebarOffset, 0)
     }
-    /// The Mac, when the editor covers more than the agent: the same past the right edge.
-    private var reservedTrailing: CGFloat { split ? max(drawerCover - agentCover, 0) : 0 }
+    /// The Mac, where the editor is on the left: the same past the right edge.
+    private var reservedTrailing: CGFloat { split ? drawerCover : 0 }
     /// With the panels along the bottom, the 3D view runs this far past the screen's top edge so
     /// its centre is the middle of the area above the panels and tools.
     private var reservedBottom: CGFloat { dockVisible > 0 ? dockVisible + toolsBand : 0 }
@@ -868,9 +877,9 @@ struct StudioView: View {
     /// The part of the viewport on screen and clear of the sidebar and tools (viewport coordinates).
     private var visibleArea: CGRect {
         let s = sketcher.size
-        // The Mac: between the two panels, above the tools.
+        // The Mac: right of the editor, above the tools (the view runs as far past the right edge).
         if split {
-            let side = max(drawerCover, agentCover)   // the view runs past the narrower panel's edge by the difference
+            let side = drawerCover
             return CGRect(x: side + 20, y: 60, width: max(s.width - side * 2 - 40, 100), height: max(s.height - 150, 100))
         }
         let below = reservedBottom > 0 ? reservedBottom * 2 + 10 : 90
@@ -895,6 +904,106 @@ struct StudioView: View {
 
     private func shot() -> UIImage? {
         viewport.snapshot(background: UIColor(Theme.ground(scheme)))
+    }
+}
+
+/// The Mac's chat: a button in the bottom right corner that grows up and left into the chat (half the window's
+/// height) while the pointer is over it, and shrinks back when it leaves. Sending a message (or
+/// opening it on purpose) pins it open until its hide button is used. The chat stays loaded inside the
+/// button, so its scroll position, sheets and draft survive. (Same in Nurby and Traces.)
+struct HoverChat<Panel: View>: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Binding var open: Bool
+    @Binding var pinned: Bool
+    /// The panel's width, set by dragging its left side.
+    @Binding var width: Double
+    /// The most the window has room for.
+    var maxWidth: CGFloat
+    var height: CGFloat
+    /// A turn is running: opens and pins the chat when it starts, and shows on the button if it is hidden.
+    var busy: Bool
+    /// Something is typed: the chat doesn't close under it.
+    var drafting: Bool
+    @ViewBuilder var panel: Panel
+    @State private var hovering = false
+    @State private var inMenu = false
+    @State private var dragStart: Double?
+    @State private var closing: Task<Void, Never>?
+
+    static var buttonSize: CGSize { CGSize(width: 116, height: 44) }
+    static var widths: ClosedRange<Double> { 360...760 }
+    static func shown(_ width: Double, max limit: CGFloat) -> CGFloat {
+        min(min(Swift.max(width, widths.lowerBound), widths.upperBound), Swift.max(limit, 280))
+    }
+
+    private var shape: some Shape { .rect(cornerRadius: open ? Theme.panelRadius : Self.buttonSize.height / 2, style: .continuous) }
+
+    var body: some View {
+        let w = Self.shown(width, max: maxWidth)
+        panel
+            .frame(width: w, height: height)
+            .opacity(open ? 1 : 0)
+            .allowsHitTesting(open)
+            .accessibilityHidden(!open)
+            .frame(width: open ? w : Self.buttonSize.width, height: open ? height : Self.buttonSize.height, alignment: .bottomTrailing)
+            .overlay(alignment: .bottomTrailing) {
+                // Gone before the panel has grown past it, back once it has nearly shrunk.
+                button.opacity(open ? 0 : 1)
+                    .animation(open ? .easeOut(duration: 0.08) : .easeIn(duration: 0.15).delay(0.15), value: open)
+                    .allowsHitTesting(!open).accessibilityHidden(open)
+            }
+            .overlay(alignment: .leading) { if open { edge } }
+            .clipShape(shape)
+            .glassEffect(in: shape)
+            .contentShape(shape)
+            .onHover { hovering = $0; if $0 { open = true }; settle() }
+            .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(duration: 0.4, bounce: 0.12), value: open)
+            .onChange(of: busy, initial: true) { _, on in if on { pinned = true; open = true } }
+            // Typing reaches the message box even while it is hidden: show it.
+            .onChange(of: drafting) { _, on in if on { open = true }; settle() }
+            .onChange(of: pinned) { settle() }
+            // The chat's own menus reach outside it: the pointer going into one isn't leaving.
+            .onReceive(NotificationCenter.default.publisher(for: Notification.Name("NSMenuDidBeginTrackingNotification"))) { _ in inMenu = true }
+            .onReceive(NotificationCenter.default.publisher(for: Notification.Name("NSMenuDidEndTrackingNotification"))) { _ in inMenu = false; settle() }
+    }
+
+    private var button: some View {
+        Button { pinned = true; open = true } label: {
+            HStack(spacing: 8) {
+                if busy { ProgressView().controlSize(.small) } else { Image(systemName: "bubble.left.and.text.bubble.right") }
+                Text(busy ? "Working…" : "Chat").lineLimit(1)
+            }
+            .font(.subheadline.weight(.semibold))
+            .frame(width: Self.buttonSize.width, height: Self.buttonSize.height)
+            .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(busy ? "Show chat, working" : "Show chat")
+    }
+
+    /// Closes the chat shortly after the pointer has left, unless something keeps it open.
+    private func settle() {
+        closing?.cancel()
+        guard open, !kept else { return }
+        closing = Task {
+            try? await Task.sleep(for: .milliseconds(300))
+            if !Task.isCancelled, !kept { open = false }
+        }
+    }
+    private var kept: Bool { hovering || pinned || drafting || inMenu || dragStart != nil }
+
+    /// A strip along the left side that drags to set the width.
+    private var edge: some View {
+        Color.clear
+            .frame(width: 7).frame(maxHeight: .infinity)
+            .contentShape(.rect)
+            .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                .onChanged { v in
+                    let start = dragStart ?? Double(Self.shown(width, max: maxWidth))
+                    dragStart = start
+                    width = min(max(start - v.translation.width, Self.widths.lowerBound), Self.widths.upperBound)
+                }
+                .onEnded { _ in dragStart = nil; settle() })
     }
 }
 

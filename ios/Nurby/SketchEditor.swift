@@ -1003,6 +1003,8 @@ struct SketchBar: View {
     var cancel: () -> Void = {}
     /// Save the sketch and open an extrude of the picked regions.
     var extrude: () -> Void = {}
+    /// Extra room between the bar and its hint (the Mac's chat sits there).
+    var hintLift: CGFloat = 0
     /// What the Dimension alert sets: the picked entities and the alert's title.
     @State private var dimensioning: (entities: [String], title: String)?
     @State private var dimText = ""
@@ -1075,7 +1077,7 @@ struct SketchBar: View {
             .frame(maxWidth: 420, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { hintHeight = $0 }
-            .offset(y: -hintHeight - 8)
+            .offset(y: -hintHeight - 8 - hintLift)
         }
         .alert(dimensioning?.title ?? "Dimension", isPresented: Binding(get: { dimensioning != nil }, set: { if !$0 { dimensioning = nil } })) {
             TextField("e.g. 40, plate_w / 2, or width = 40", text: $dimText)

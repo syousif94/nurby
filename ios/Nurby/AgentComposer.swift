@@ -45,7 +45,7 @@ struct AgentComposer: View {
         }
         .padding(8)
         // Floats over the chat on its own glass.
-        .glassEffect(in: .rect(cornerRadius: 26))
+        .glassEffect(in: .rect(cornerRadius: Theme.composerRadius))
         .photosPicker(isPresented: $pickingPhotos, selection: $photoItems, maxSelectionCount: 4, matching: .images)
         .onChange(of: photoItems) { _, items in
             guard !items.isEmpty else { return }
