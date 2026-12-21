@@ -13,7 +13,7 @@ struct StartView: View {
     @State private var designs: [DesignModel.SavedDesign] = []
     @State private var prompt = ""
     @State private var importing = false
-    /// The file picker is up for a DXF drawing (else for a CAD file to import as a design).
+    /// The file picker is up for a DXF or DWG drawing (else for a CAD file to import as a design).
     @State private var pickingDrawing = false
     @State private var drawings: [DrawingDocument.SavedDrawing] = []
     @State private var deletingDrawing: DrawingDocument.SavedDrawing?
@@ -44,10 +44,10 @@ struct StartView: View {
             }
             if busy { ProgressView().controlSize(.large).padding(24).glassEffect(in: .rect(cornerRadius: 20)) }
         }
-        .fileImporter(isPresented: $importing, allowedContentTypes: pickingDrawing ? [UTType(filenameExtension: "dxf") ?? .data] : [.item]) { result in
+        .fileImporter(isPresented: $importing, allowedContentTypes: pickingDrawing ? DrawingDocument.extensions.map { UTType(filenameExtension: $0) ?? .data } : [.item]) { result in
             guard case .success(let url) = result else { return }
-            // A DXF is a drawing to look at and measure, not a design.
-            if url.pathExtension.lowercased() == "dxf" { showDrawing(url) } else { run { await design.importFile(url) } }
+            // A DXF or DWG is a drawing to look at and measure, not a design.
+            if DrawingDocument.isDrawing(url) { showDrawing(url) } else { run { await design.importFile(url) } }
         }
         .confirmationDialog("Delete \(deletingDrawing?.name ?? "")?", isPresented: Binding(get: { deletingDrawing != nil }, set: { if !$0 { deletingDrawing = nil } }), titleVisibility: .visible) {
             Button("Delete", role: .destructive) {
@@ -195,7 +195,7 @@ struct StartView: View {
 
     private func reload() { designs = DesignModel.savedDesigns(); drawings = DrawingDocument.saved() }
 
-    /// Read a DXF (a picked file is copied into Drawings first) and show it.
+    /// Read a DXF or DWG (a picked file is copied into Drawings first) and show it.
     private func showDrawing(_ url: URL) {
         busy = true
         Task {

@@ -75,7 +75,7 @@ struct RootView: View {
     var design: DesignModel
     var agent: AgentSession
     @State private var inStudio = false
-    /// The DXF drawing being looked at, over the start page.
+    /// The DXF or DWG drawing being looked at, over the start page.
     @State private var drawing: DrawingDocument?
     @State private var drawingError: String?
     @State private var showSettings = false
@@ -118,9 +118,9 @@ struct RootView: View {
             }
         }
         .sheet(isPresented: $showSettings) { SettingsView(agent: agent) }
-        // A DXF opened from Finder or Files ("Open With Nurby").
+        // A DXF or DWG opened from Finder or Files ("Open With Nurby").
         .onOpenURL { url in
-            guard url.isFileURL, url.pathExtension.lowercased() == "dxf" else { return }
+            guard url.isFileURL, DrawingDocument.isDrawing(url) else { return }
             Task {
                 do {
                     let d = try await DrawingDocument.open(url)

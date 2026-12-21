@@ -1,7 +1,7 @@
 import SwiftUI
 import simd
 
-/// A DXF drawing to look at and measure: the drawing full-bleed, tools bottom left (Select, Distance,
+/// A DXF or DWG drawing to look at and measure: the drawing full-bleed, tools bottom left (Select, Distance,
 /// Angle, Fit) and one panel (what is picked, the measurements, layers, unit) on the right, or along
 /// the bottom on a narrow screen. Measuring points snap the way the sketcher's do.
 struct DrawingView: View {
@@ -97,7 +97,7 @@ struct DrawingView: View {
     private var title: some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(doc.name).font(.headline).lineLimit(1)
-            Text(doc.unitless ? "DXF · no unit" : "DXF · \(doc.data.unit)").font(.caption).foregroundStyle(.secondary)
+            Text("\(doc.url.pathExtension.uppercased()) · \(doc.unitless ? "no unit" : doc.data.unit)").font(.caption).foregroundStyle(.secondary)
         }
         .padding(.horizontal, 18).frame(height: 52)
         .glassEffect(in: .capsule)

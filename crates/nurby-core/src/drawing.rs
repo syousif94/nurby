@@ -1,4 +1,4 @@
-//! DXF drawings for the drawing viewer: [`read_dxf_drawing`] reads a file with the `dxf` crate
+//! DXF drawings for the drawing viewer: [`read_drawing`] reads a file with the `dxf` crate
 //! (ixmilia/dxf-rs: ASCII and binary DXF) and flattens model space into lines, arcs, circles,
 //! sampled paths and points in millimetres, ready to draw, snap to and measure.
 //!
@@ -671,9 +671,32 @@ fn plain_text(raw: &str) -> String {
     out
 }
 
-/// Read a DXF file (ASCII or binary) as a flat drawing of its model space, in millimetres.
+/// A DWG file as the DXF reader's drawing: acadrust decodes it (R13 to 2018 and later) and writes it
+/// out as binary DXF in memory, so both formats go through the one flattening below.
+fn load_dwg(path: &str, name: &str) -> Result<dxf::Drawing, NurbyError> {
+    let read = |options: acadrust::DwgReadOptions| {
+        acadrust::DwgReader::from_file_with_options(path, options.without_roundtrip_data()).and_then(|mut r| r.read())
+    };
+    // A file that doesn't read cleanly is read again leniently, for whatever of it can be shown.
+    let mut doc = match read(acadrust::DwgReadOptions::default()) {
+        Ok(doc) => doc,
+        Err(e) => match read(acadrust::DwgReadOptions::failsafe()) {
+            Ok(doc) if doc.entities().next().is_some() => doc,
+            _ => return Err(fail(format!("Couldn't read {name}: {e}"))),
+        },
+    };
+    // Objects it couldn't decode (constraint groups…) can't be written as DXF, and nothing drawn needs them.
+    doc.objects.retain(|_, o| !matches!(o, acadrust::objects::ObjectType::Unknown { .. }));
+    let bytes = acadrust::DxfWriter::new_binary(&doc)
+        .write_to_vec()
+        .map_err(|e| fail(format!("Couldn't read {name}: {e}")))?;
+    drop(doc);
+    dxf::Drawing::load(&mut std::io::Cursor::new(bytes)).map_err(|e| fail(format!("Couldn't read {name}: {e}")))
+}
+
+/// Read a DXF (ASCII or binary) or DWG file as a flat drawing of its model space, in millimetres.
 #[uniffi::export]
-pub fn read_dxf_drawing(path: String) -> Result<Drawing, NurbyError> {
+pub fn read_drawing(path: String) -> Result<Drawing, NurbyError> {
     let name = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let head = {
         use std::io::Read;
@@ -682,10 +705,12 @@ pub fn read_dxf_drawing(path: String) -> Result<Drawing, NurbyError> {
         let n = f.read(&mut buf).unwrap_or(0);
         buf[..n].to_vec()
     };
-    if head.starts_with(b"AC10") || head.starts_with(b"AC1.") {
-        return Err(fail(format!("{name} is a DWG file, not a DXF. Save the drawing as DXF and open that.")));
-    }
-    let file = dxf::Drawing::load_file(&path).map_err(|e| fail(format!("Couldn't read {name}: {e}")))?;
+    // A DWG starts with its version ("AC1032"), whatever the file is called.
+    let file = if head.starts_with(b"AC10") || head.starts_with(b"AC1.") || head.starts_with(b"AC2.") || head.starts_with(b"MC0.") {
+        load_dwg(&path, &name)?
+    } else {
+        dxf::Drawing::load_file(&path).map_err(|e| fail(format!("Couldn't read {name}: {e}")))?
+    };
 
     let (unit, unit_scale) = unit_of(file.header.default_drawing_units);
     let mut r = Reader {
@@ -784,7 +809,7 @@ mod tests {
             0 CIRCLE|8 Cuts|62 1|10 1|20 1|40 0.5|\
             0 ARC|8 0|10 0|20 0|40 1|50 0|51 90|\
             0 ENDSEC|0 EOF"));
-        let d = read_dxf_drawing(path).unwrap();
+        let d = read_drawing(path).unwrap();
         assert_eq!((d.unit.as_str(), d.unit_scale), ("in", 25.4));
         assert_eq!(d.curves.len(), 3);
         assert_eq!(d.curves[0].points, vec![0.0, 0.0, 50.8, 0.0]);
@@ -801,7 +826,7 @@ mod tests {
     fn polyline_bulge_is_an_arc() {
         // A closed "D": a straight side and a half circle back, bulge 1.
         let path = write("bulge", &dxf("0 SECTION|2 ENTITIES|0 LWPOLYLINE|8 0|90 2|70 1|10 0|20 0|42 1|10 0|20 10|0 ENDSEC|0 EOF"));
-        let d = read_dxf_drawing(path).unwrap();
+        let d = read_drawing(path).unwrap();
         assert_eq!(d.unit, "");
         assert_eq!(d.curves.len(), 2);
         let arc = &d.curves[0];
@@ -820,7 +845,7 @@ mod tests {
             0 CIRCLE|8 0|62 0|10 1|20 0|40 1|0 LINE|8 0|10 0|20 0|11 1|21 0|0 ENDBLK|0 ENDSEC|\
             0 SECTION|2 ENTITIES|0 INSERT|8 Holes|62 3|2 HOLE|10 10|20 10|41 2|42 2|50 90|\
             0 INSERT|8 Holes|2 HOLE|10 0|20 0|41 2|42 1|0 ENDSEC|0 EOF"));
-        let d = read_dxf_drawing(path).unwrap();
+        let d = read_drawing(path).unwrap();
         let holes = d.layers.iter().position(|l| l.name == "Holes").unwrap() as u32;
         // Turned 90° and doubled: the circle at (1, 0) lands at (10, 12) with radius 2, on the reference's
         // layer and in its colour.
@@ -840,8 +865,47 @@ mod tests {
     }
 
     #[test]
-    fn dwg_is_refused() {
-        let path = write("dwg", "AC1032 not really");
-        assert!(read_dxf_drawing(path).unwrap_err().to_string().contains("DWG"));
+    fn dwg_is_read() {
+        use acadrust::entities::{Circle, EntityType, Line};
+        let mut doc = acadrust::CadDocument::new();
+        doc.add_entity(EntityType::Line(Line::from_coords(0.0, 0.0, 0.0, 30.0, 40.0, 0.0))).unwrap();
+        doc.add_entity(EntityType::Circle(Circle::from_coords(5.0, 5.0, 0.0, 2.5))).unwrap();
+        // Named .dxf on purpose: the file's first bytes say what it is, not its name.
+        let path = write("dwg", "");
+        acadrust::DwgWriter::write_to_file(&path, &doc).unwrap();
+        let d = read_drawing(path).unwrap();
+        assert_eq!(d.curves.len(), 2);
+        assert_eq!((d.curves[0].kind, &d.curves[0].points), (CurveKind::Line, &vec![0.0, 0.0, 30.0, 40.0]));
+        assert_eq!((d.curves[1].kind, d.curves[1].radius), (CurveKind::Circle, 2.5));
+    }
+
+    #[test]
+    fn broken_dwg_is_an_error() {
+        let path = write("notdwg", "AC1032 not really");
+        assert!(read_drawing(path).is_err());
+    }
+
+    /// `NURBY_DWG_DIR=<folder> cargo test -p nurby-core dwg_folder -- --ignored --nocapture` reads every
+    /// .dwg under a folder and prints what came out of each.
+    #[test]
+    #[ignore]
+    fn dwg_folder() {
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let p = e.path();
+                if p.is_dir() { walk(&p, out) } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("dwg")) { out.push(p) }
+            }
+        }
+        let mut files = Vec::new();
+        walk(std::path::Path::new(&std::env::var("NURBY_DWG_DIR").unwrap()), &mut files);
+        files.sort();
+        for f in files {
+            let name = f.file_name().unwrap().to_string_lossy().into_owned();
+            match read_drawing(f.to_string_lossy().into_owned()) {
+                Ok(d) => println!("{name}: {} curves, {} texts, {} layers, unit {:?}, {:.1} x {:.1} mm, skipped {:?}",
+                    d.curves.len(), d.texts.len(), d.layers.len(), d.unit, d.max_x - d.min_x, d.max_y - d.min_y, d.skipped),
+                Err(e) => println!("{name}: ERROR {e}"),
+            }
+        }
     }
 }

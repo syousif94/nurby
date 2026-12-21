@@ -3,7 +3,7 @@ import simd
 
 typealias P2 = SIMD2<Double>
 
-/// A DXF drawing as the viewer keeps it: nurby-core's flat curves (read by dxf-rs, in mm) with their
+/// A DXF or DWG drawing as the viewer keeps it: nurby-core's flat curves (in mm) with their
 /// boxes, a grid to find the ones near a point, and one path per layer and colour to draw.
 struct DrawingData: Sendable {
     static let defaultColor: UInt32 = 0xFF00_0000
@@ -133,7 +133,7 @@ struct DrawingData: Sendable {
 
     /// Read `url` with nurby-core and get it ready to draw and snap to. Slow for a big file: call off the main thread.
     static func read(_ url: URL) throws -> DrawingData {
-        let d = try readDxfDrawing(path: url.path)
+        let d = try readDrawing(path: url.path)
         var out = DrawingData(texts: d.texts, layers: d.layers, unit: d.unit, lo: P2(d.minX, d.minY), hi: P2(d.maxX, d.maxY), skipped: d.skipped)
         out.curves.reserveCapacity(d.curves.count)
         var batchIndex: [UInt64: Int] = [:]
@@ -339,7 +339,11 @@ struct DrawingMeasure: Identifiable, Codable, Equatable {
         try? JSONEncoder().encode(s).write(to: notes, options: .atomic)
     }
 
-    /// Copy a picked DXF into Drawings (unless it is there already) and read it.
+    /// The files that open as a drawing.
+    nonisolated static let extensions = ["dxf", "dwg"]
+    nonisolated static func isDrawing(_ url: URL) -> Bool { extensions.contains(url.pathExtension.lowercased()) }
+
+    /// Copy a picked DXF or DWG into Drawings (unless it is there already) and read it.
     nonisolated static func open(_ picked: URL) async throws -> DrawingDocument {
         let url = try await Task.detached { () throws -> URL in
             let fm = FileManager.default
@@ -363,7 +367,7 @@ struct DrawingMeasure: Identifiable, Codable, Equatable {
     /// Every drawing in Drawings, the last opened first.
     nonisolated static func saved() -> [SavedDrawing] {
         let urls = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-        return urls.filter { $0.pathExtension.lowercased() == "dxf" }
+        return urls.filter(isDrawing)
             .map { SavedDrawing(url: $0, modified: (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) }
             .sorted { $0.modified > $1.modified }
     }

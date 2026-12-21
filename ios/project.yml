@@ -35,7 +35,7 @@ targets:
       base:
         CODE_SIGN_ENTITLEMENTS: Nurby.entitlements
         # The rest of Info.plist is generated (INFOPLIST_KEY_…) and merged into this file, which only adds
-        # UIBackgroundModes: remote-notification (Xcode has no INFOPLIST_KEY for it that works here) and the DXF document type.
+        # UIBackgroundModes: remote-notification (Xcode has no INFOPLIST_KEY for it that works here) and the DXF and DWG document types.
         INFOPLIST_FILE: Nurby-Info.plist
     scheme:
       testTargets: [NurbyTests]
@@ -72,5 +72,5 @@ targets:
         CODE_SIGN_ENTITLEMENTS: Nurby-Mac.entitlements
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.graphics-design
         "EXCLUDED_ARCHS[sdk=macosx*]": x86_64
-        # Merged with the generated plist: the DXF document type, so Finder offers "Open With Nurby".
+        # Merged with the generated plist: the DXF and DWG document types, so Finder offers "Open With Nurby".
         INFOPLIST_FILE: Nurby-Mac-Info.plist
