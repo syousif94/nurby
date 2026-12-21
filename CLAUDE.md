@@ -245,7 +245,15 @@ Settings: Nurby AI is the provider until another is picked (`AgentSession.provid
 (`AIProxyMark`, `AIProxyPerk`, `AIProxySpendMeter` in SettingsView.swift; the same three views are in Traces' AIProxyViews.swift): signed out,
 what it gives and a wide Sign in button; signed in, the email, today's spend as a bar against the daily limit, Manage account and Sign out.
 On the Mac, Settings is a window of its own (`SettingsWindow`, a second `WindowGroup` opened with a value so there is only ever one; app menu ▸
-Settings…, ⌘,), which needs `UIApplicationSupportsMultipleScenes` in `Nurby-Mac-Info.plist`; File ▸ New Window is removed, and the design and
-agent live in `NurbyApp` so both windows share them. iPhone and iPad keep the sheet. `-NurbySettings` opens Settings at launch.
+Settings…, ⌘,), which needs `UIApplicationSupportsMultipleScenes` in `Nurby-Mac-Info.plist`. iPhone and iPad keep the sheet. `-NurbySettings` opens Settings at launch.
+Windows (`Windows.swift`): each main window (`WindowRoot`, `WindowGroup(for: WindowTarget)`) has its own `DesignModel` (SolidCraft session)
+and `AgentSession`, and is presented with what it shows (`WindowTarget`: a design or drawing by file name, nil = start page), kept current
+by `RootView.shown`. On the Mac File ▸ New Window (⌘N) opens a start page, design and drawing cards have "Open in New Window", and opening
+one another window shows (`OpenWindows.shared`) brings that window forward instead (two sessions on one file would save over each other;
+Rename / Delete are off for those). Agents share settings: a change to the provider, a key, the sign-in or the model posts
+`NurbyAgentSettingsChanged` and the other windows' agents reread UserDefaults and the Keychain (`reloadSettings`); the Settings window has an
+agent of its own. `resumePending` leaves a step to the window showing its design, and one window at a time per step (`resumingChats`).
+`AppDelegate.noAutomaticTabs` turns off `NSWindow.allowsAutomaticWindowTabbing` (through the runtime) so Settings and new windows never
+open as tabs (macOS's default tabs new windows in full screen).
 Not yet: arcs in the touch sketcher,
 voice input, a Metal/wgpu viewport, the 60 fps / 50-feature gate on an iPad.

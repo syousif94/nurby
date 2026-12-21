@@ -102,9 +102,24 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         AIProxyPush.shared.start()
         #if targetEnvironment(macCatalyst)
         Updater.shared.start()
+        Self.noAutomaticTabs()
         #endif
         return true
     }
+
+    #if targetEnvironment(macCatalyst)
+    /// Nurby's windows (Settings, each design and drawing) open as windows, never as tabs of the one in
+    /// front, whatever System Settings › Desktop & Dock › "Prefer tabs when opening documents" says (its
+    /// default puts every new window in a tab in full screen). Catalyst has no API for it: AppKit's
+    /// `NSWindow.allowsAutomaticWindowTabbing = false`, called through the runtime.
+    private static func noAutomaticTabs() {
+        guard let cls = NSClassFromString("NSWindow") else { return }
+        let sel = NSSelectorFromString("setAllowsAutomaticWindowTabbing:")
+        guard let method = class_getClassMethod(cls, sel) else { return }
+        typealias Setter = @convention(c) (AnyClass, Selector, Bool) -> Void
+        unsafeBitCast(method_getImplementation(method), to: Setter.self)(cls, sel, false)
+    }
+    #endif
 
     #if targetEnvironment(macCatalyst)
     func applicationWillTerminate(_ application: UIApplication) {

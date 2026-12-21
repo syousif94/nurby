@@ -9,7 +9,12 @@ struct StartView: View {
     var open: () -> Void
     var openDrawing: (DrawingDocument) -> Void
     var openSettings: () -> Void
+    /// The Mac: opens a design or drawing in a window of its own (or brings forward the one showing it).
+    var openInWindow: ((WindowTarget) -> Void)? = nil
+    /// Whether another window shows a design or drawing (it opens there, and isn't renamed or deleted from here).
+    var shownElsewhere: (WindowTarget) -> Bool = { _ in false }
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.scenePhase) private var scenePhase
     @State private var designs: [DesignModel.SavedDesign] = []
     @State private var prompt = ""
     @State private var importing = false
@@ -77,6 +82,9 @@ struct StartView: View {
             }
         }
         .onAppear(perform: reload)
+        // Other windows save, rename and open designs: catch up when this one comes to the front.
+        .onChange(of: scenePhase) { if scenePhase == .active { reload() } }
+        .onChange(of: OpenWindows.shared.shown) { reload() }
         .task { await design.seedDemoIfNeeded(); reload() }
     }
 
@@ -164,11 +172,15 @@ struct StartView: View {
                     Button { openDesign(d) } label: { DesignCard(design: d) }
                         .buttonStyle(.plain)
                         .contextMenu {
+                            let elsewhere = shownElsewhere(.design(d.url))
                             Button("Open", systemImage: "arrow.up.forward.app") { openDesign(d) }
-                            Button("Rename…", systemImage: "pencil") { newName = d.name; renaming = d }
+                            if let openInWindow {
+                                Button("Open in New Window", systemImage: "macwindow.badge.plus") { openInWindow(.design(d.url)) }
+                            }
+                            Button("Rename…", systemImage: "pencil") { newName = d.name; renaming = d }.disabled(elsewhere)
                             ShareLink(item: d.url) { Label("Share…", systemImage: "square.and.arrow.up") }
                             Divider()
-                            Button("Delete", systemImage: "trash", role: .destructive) { deleting = d }
+                            Button("Delete", systemImage: "trash", role: .destructive) { deleting = d }.disabled(elsewhere)
                         }
                 }
             }
@@ -184,9 +196,12 @@ struct StartView: View {
                         .buttonStyle(.plain)
                         .contextMenu {
                             Button("Open", systemImage: "arrow.up.forward.app") { showDrawing(d.url) }
+                            if let openInWindow {
+                                Button("Open in New Window", systemImage: "macwindow.badge.plus") { openInWindow(.drawing(d.url)) }
+                            }
                             ShareLink(item: d.url) { Label("Share…", systemImage: "square.and.arrow.up") }
                             Divider()
-                            Button("Delete", systemImage: "trash", role: .destructive) { deletingDrawing = d }
+                            Button("Delete", systemImage: "trash", role: .destructive) { deletingDrawing = d }.disabled(shownElsewhere(.drawing(d.url)))
                         }
                 }
             }
@@ -197,6 +212,7 @@ struct StartView: View {
 
     /// Read a DXF or DWG (a picked file is copied into Drawings first) and show it.
     private func showDrawing(_ url: URL) {
+        if let openInWindow, shownElsewhere(.drawing(url)) { openInWindow(.drawing(url)); return }
         busy = true
         Task {
             do { openDrawing(try await DrawingDocument.open(url)) } catch { drawingError = error.localizedDescription }
@@ -206,6 +222,8 @@ struct StartView: View {
     }
 
     private func openDesign(_ d: DesignModel.SavedDesign) {
+        // Open in another window: that window comes forward (two sessions on one file would save over each other).
+        if let openInWindow, shownElsewhere(.design(d.url)) { openInWindow(.design(d.url)); return }
         if d.url.path == design.path { open(); return }
         run { await design.open(d.url) }
     }

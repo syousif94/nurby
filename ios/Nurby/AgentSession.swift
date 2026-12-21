@@ -79,6 +79,7 @@ final class AgentSession {
             UserDefaults.standard.set(provider.rawValue, forKey: "provider")
             models = []
             modelError = nil
+            settingsChanged()
         }
     }
     private var keys: [Provider: String] = Dictionary(uniqueKeysWithValues: Provider.allCases.filter(\.takesKey).compactMap { p in Keychain.read(p.keyAccount).map { (p, $0) } })
@@ -102,6 +103,7 @@ final class AgentSession {
             proxyStatusError = nil
             if provider == .aiProxy { models = []; modelError = nil }
             registerDevice()
+            settingsChanged()
         }
     }
     /// The current server's sign-in (key, email, API base URL), from the Keychain.
@@ -117,6 +119,7 @@ final class AgentSession {
         proxyStatusError = nil
         if provider == .aiProxy { models = []; modelError = nil }
         registerDevice()
+        settingsChanged()
     }
 
     /// Tells AI Proxy where to send this account's notifications (at launch, after sign-in, when the token changes).
@@ -137,6 +140,7 @@ final class AgentSession {
         proxyStatus = nil
         proxyStatusError = nil
         if provider == .aiProxy { models = [] }
+        settingsChanged()
     }
 
     /// Reloads the account status; a 401 means the key was revoked (or this app disconnected): signed out.
@@ -162,6 +166,7 @@ final class AgentSession {
             keys[provider] = newValue?.isEmpty == false ? newValue : nil
             Keychain.write(provider.keyAccount, keys[provider])
             if provider == .anthropic || provider == .openAI { models = [] }
+            settingsChanged()
         }
     }
     func hasKey(_ p: Provider) -> Bool { p == .aiProxy ? proxyAccount != nil : !(keys[p] ?? "").isEmpty }
@@ -176,7 +181,58 @@ final class AgentSession {
             guard !newValue.isEmpty else { return }
             recents[provider] = Array(([newValue] + recentModels.filter { $0 != newValue }).prefix(5))
             UserDefaults.standard.set(recents[provider], forKey: AgentSession.defaultsKey("recentModels", provider))
+            settingsChanged()
         }
+    }
+
+    // MARK: Settings shared between windows
+
+    /// Every window has an agent of its own (the Mac's Settings window too): a change to the provider, a key,
+    /// a sign-in or the model in one is posted, and the others read it back from UserDefaults and the Keychain.
+    private static let settingsNote = Notification.Name("NurbyAgentSettingsChanged")
+    @ObservationIgnored private var applyingSettings = false
+    @ObservationIgnored private var settingsObserver: NSObjectProtocol?
+
+    private func settingsChanged() {
+        guard !applyingSettings else { return }
+        NotificationCenter.default.post(name: Self.settingsNote, object: self)
+    }
+
+    private func observeSettings() {
+        settingsObserver = NotificationCenter.default.addObserver(forName: Self.settingsNote, object: nil, queue: .main) { [weak self] note in
+            let from = (note.object as AnyObject?).map(ObjectIdentifier.init)
+            MainActor.assumeIsolated {
+                guard let self, from != ObjectIdentifier(self) else { return }
+                self.reloadSettings()
+            }
+        }
+    }
+
+    /// Reads the shared settings again (another window changed them).
+    private func reloadSettings() {
+        applyingSettings = true
+        defer { applyingSettings = false }
+        let p = Provider(rawValue: UserDefaults.standard.string(forKey: "provider") ?? "") ?? .aiProxy
+        if p != provider { provider = p }
+        if AIProxy.Server.current != proxyServer { proxyServer = AIProxy.Server.current }
+        let account = AIProxy.account(proxyServer)
+        if account != proxyAccount {
+            proxyAccount = account
+            proxyStatus = nil
+            proxyStatusError = nil
+            if provider == .aiProxy { models = []; modelError = nil }
+        }
+        let newKeys = Dictionary(uniqueKeysWithValues: Provider.allCases.filter(\.takesKey).compactMap { p in Keychain.read(p.keyAccount).map { (p, $0) } })
+        if newKeys != keys {
+            if newKeys[provider] != keys[provider], provider == .anthropic || provider == .openAI { models = [] }
+            keys = newKeys
+        }
+        let newChosen = Dictionary(uniqueKeysWithValues: Provider.allCases.compactMap { p in
+            UserDefaults.standard.string(forKey: AgentSession.defaultsKey("model", p)).map { (p, $0) } })
+        if newChosen != chosen { chosen = newChosen }
+        let newRecents = Dictionary(uniqueKeysWithValues: Provider.allCases.map { p in
+            (p, UserDefaults.standard.stringArray(forKey: AgentSession.defaultsKey("recentModels", p)) ?? []) })
+        if newRecents != recents { recents = newRecents }
     }
     /// The last few models used with this provider, newest first (the composer's quick model menu).
     var recentModels: [String] { recents[provider] ?? [] }
@@ -267,6 +323,8 @@ final class AgentSession {
             provider = .aiProxy
             proxyAccount = proxy
             if let model { chosen[.aiProxy] = model }
+        } else {
+            observeSettings()
         }
         loadRecentChats()
     }
@@ -761,6 +819,11 @@ final class AgentSession {
     }
 
     /// Opens the chat's design if it isn't the one that is open. False when it can't be found or opened.
+    /// The window this agent belongs to (`OpenWindows`), so it leaves other windows' designs to them.
+    @ObservationIgnored var windowID: UUID?
+    /// Chats whose pending step some window is resuming.
+    private static var resumingChats: Set<UUID> = []
+
     private func openDesign(_ name: String, in design: DesignModel) async -> Bool {
         if design.name == name { return true }
         guard let saved = DesignModel.savedDesigns().first(where: { $0.name == name }) else { return false }
@@ -778,6 +841,10 @@ final class AgentSession {
         resuming = true
         defer { resuming = false }
         for step in pending.all() where only == nil || step.chat == only {
+            // Another window has the step's design open: it carries the step on. And one window at a time per step.
+            if let window = windowID, OpenWindows.shared.designElsewhere(named: step.design, than: window) { continue }
+            guard Self.resumingChats.insert(step.chat).inserted else { continue }
+            defer { Self.resumingChats.remove(step.chat) }
             guard let account = step.server == proxyServer ? proxyAccount : AIProxy.account(step.server), let chat = chat(step.chat) else {
                 pending.remove(chat: step.chat)   // signed out, or the chat was deleted
                 continue

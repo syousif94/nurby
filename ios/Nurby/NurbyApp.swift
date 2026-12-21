@@ -3,15 +3,17 @@ import SwiftUI
 @main
 struct NurbyApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    // One SolidCraft session and one agent for the app: the Mac's Settings window shares the agent.
-    @State private var design = DesignModel()
-    @State private var agent = AgentSession()
+    #if targetEnvironment(macCatalyst)
+    /// The Settings window's agent: only its settings are used, and every window's agent follows them.
+    @State private var settingsAgent = AgentSession()
+    #endif
 
     var body: some Scene {
-        WindowGroup {
-            RootView(design: design, agent: agent)
+        // Each window has its own SolidCraft session and agent, and shows one design or drawing (or the
+        // start page). On the Mac asking for one a window already shows brings that window forward.
+        WindowGroup(id: WindowRoot.id, for: WindowTarget.self) { $target in
+            WindowRoot(target: $target)
                 #if targetEnvironment(macCatalyst)
-                .background(HiddenTitleBar())
                 .buttonStyle(FlatButtonStyle())
                 #endif
         }
@@ -22,7 +24,7 @@ struct NurbyApp: App {
         // Settings is a window of its own on the Mac (⌘,). Opened with a value, so asking again brings
         // the one that is open forward instead of making another.
         WindowGroup("Settings", id: SettingsWindow.id, for: String.self) { _ in
-            SettingsWindow(agent: agent)
+            SettingsWindow(agent: settingsAgent)
         }
         .defaultSize(width: 580, height: 760)
         #endif
@@ -40,8 +42,10 @@ struct NurbyCommands: Commands {
         CommandGroup(replacing: .appSettings) {
             Button("Settings…") { openWindow(id: SettingsWindow.id, value: SettingsWindow.id) }.keyboardShortcut(",")
         }
-        // One studio window: a second would be a second view of the same design.
-        CommandGroup(replacing: .newItem) {}
+        // A new window opens on the start page (the default item would offer a second Settings window too).
+        CommandGroup(replacing: .newItem) {
+            Button("New Window") { openWindow(id: WindowRoot.id) }.keyboardShortcut("n")
+        }
     }
 }
 
@@ -73,11 +77,34 @@ struct SettingsWindow: View {
 }
 #endif
 
+/// One window: its own design (a SolidCraft session) and agent, made once for the window's life.
+struct WindowRoot: View {
+    static let id = "main"
+    @Binding var target: WindowTarget?
+    @State private var models: Models?
+
+    @MainActor final class Models {
+        let design = DesignModel()
+        let agent = AgentSession()
+    }
+
+    var body: some View {
+        if let models {
+            RootView(design: models.design, agent: models.agent, target: $target)
+        } else {
+            Color.clear.onAppear { models = Models() }
+        }
+    }
+}
+
 /// The start page, or the studio for the open design. One SolidCraft session and one agent
 /// serve both.
 struct RootView: View {
     var design: DesignModel
     var agent: AgentSession
+    /// What the window shows, kept up to date as designs and drawings open and close (and as a design is renamed).
+    @Binding var target: WindowTarget?
+    @State private var windowID = UUID()
     @State private var inStudio = false
     /// The DXF or DWG drawing being looked at, over the start page.
     @State private var drawing: DrawingDocument?
@@ -86,6 +113,25 @@ struct RootView: View {
     @State private var push = AIProxyPush.shared
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openWindow) private var openWindow
+
+    /// What this window shows now.
+    private var shown: WindowTarget? {
+        if let drawing { return .drawing(drawing.url) }
+        if inStudio, let path = design.workspacePath { return .design(URL(filePath: path)) }
+        return nil
+    }
+
+    #if targetEnvironment(macCatalyst)
+    private var windowTitle: String {
+        if let drawing { return drawing.url.deletingPathExtension().lastPathComponent }
+        return inStudio ? design.name : "Nurby"
+    }
+
+    /// Opens a design or drawing in a window of its own, or brings forward the window that shows it.
+    private func openInWindow(_ t: WindowTarget) { openWindow(value: t) }
+    #endif
+
+    private func shownElsewhere(_ t: WindowTarget) -> Bool { OpenWindows.shared.elsewhere(t, than: windowID) }
 
     /// Settings: a sheet on iPhone and iPad, its own window on the Mac.
     private func openSettings() {
@@ -117,17 +163,30 @@ struct RootView: View {
             } else {
                 StartView(design: design, agent: agent, open: { withAnimation(.push) { inStudio = true } },
                           openDrawing: { d in withAnimation(.push) { drawing = d } },
-                          openSettings: openSettings)
+                          openSettings: openSettings,
+                          openInWindow: openInWindowAction, shownElsewhere: shownElsewhere)
                     .transition(.pushedAside)
             }
         }
+        #if targetEnvironment(macCatalyst)
+        .background(HiddenTitleBar(title: windowTitle))
+        #endif
         .sheet(isPresented: $showSettings) { SettingsView(agent: agent) }
+        .onChange(of: shown) {
+            target = shown
+            OpenWindows.shared.set(shown, for: windowID)
+        }
+        .onDisappear { OpenWindows.shared.set(nil, for: windowID) }
         // A DXF or DWG opened from Finder or Files ("Open With Nurby").
         .onOpenURL { url in
             guard url.isFileURL, DrawingDocument.isDrawing(url) else { return }
             Task {
                 do {
                     let d = try await DrawingDocument.open(url)
+                    #if targetEnvironment(macCatalyst)
+                    // This window is busy with something else, or another shows the drawing: a window of its own.
+                    if shown != nil || shownElsewhere(.drawing(d.url)) { openInWindow(.drawing(d.url)); return }
+                    #endif
                     showSettings = false
                     withAnimation(.push) { drawing = d }
                 } catch { drawingError = error.localizedDescription }
@@ -138,10 +197,14 @@ struct RootView: View {
         } message: { Text(drawingError ?? "") }
         .task {
             agent.askNotifications = { AIProxyPush.shared.askPermission() }
+            agent.windowID = windowID
             push.agent = agent
             design.onDelete = { [agent] name in agent.designDeleted(name) }
             design.onRename = { [agent] old, new in agent.designRenamed(from: old, to: new) }
-            if ProcessInfo.processInfo.arguments.contains("-NurbyDemo") {
+            if let target {
+                // A window opened on a design or drawing (or brought back after a relaunch).
+                await show(target)
+            } else if ProcessInfo.processInfo.arguments.contains("-NurbyDemo") {
                 await design.newDesign()
                 await design.buildDemo()
                 inStudio = true
@@ -154,9 +217,34 @@ struct RootView: View {
             await resume()
         }
         // AI Proxy finishes a model call without the app: pick the reply up when the app is back.
-        .onChange(of: scenePhase) { if scenePhase == .active { Task { await resume() } } }
+        .onChange(of: scenePhase) {
+            guard scenePhase == .active else { return }
+            push.agent = agent   // notifications go to the window in front
+            Task { await resume() }
+        }
         .onChange(of: push.arrivals) { Task { await resume() } }
         .onChange(of: push.opened) { Task { await resume() } }
+    }
+
+    /// Opens what the window was asked to show; one that is gone (deleted, renamed) leaves the start page.
+    private func show(_ t: WindowTarget) async {
+        let url = t.url
+        guard FileManager.default.fileExists(atPath: url.path) else { target = nil; return }
+        switch t {
+        case .design:
+            agent.newChat()
+            if await design.open(url) { inStudio = true } else { target = nil }
+        case .drawing:
+            if let d = try? await DrawingDocument.open(url) { drawing = d } else { target = nil }
+        }
+    }
+
+    private var openInWindowAction: ((WindowTarget) -> Void)? {
+        #if targetEnvironment(macCatalyst)
+        return openInWindow
+        #else
+        return nil
+        #endif
     }
 
     /// Opens the chat of a tapped notification, or carries on a turn whose model call finished on the server
@@ -195,16 +283,26 @@ private struct PushedAside: ViewModifier {
 /// The main window has no title bar on the Mac: the studio's panels run up to the top of the
 /// window, with its close, minimise and zoom buttons over the editor's corner (as in Traces).
 private struct HiddenTitleBar: UIViewRepresentable {
-    func makeUIView(context: Context) -> UIView { Probe() }
-    func updateUIView(_ view: UIView, context: Context) {}
+    /// The window's name in the Window menu and Mission Control (the title itself isn't drawn).
+    var title: String
+
+    func makeUIView(context: Context) -> UIView { let p = Probe(); p.title = title; return p }
+    func updateUIView(_ view: UIView, context: Context) {
+        guard let p = view as? Probe else { return }
+        p.title = title
+        p.window?.windowScene?.title = title
+    }
 
     final class Probe: UIView, NSToolbarDelegate {
+        var title = ""
+
         func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [.flexibleSpace] }
         func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [.flexibleSpace] }
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
             isUserInteractionEnabled = false
+            window?.windowScene?.title = title
             guard let titlebar = window?.windowScene?.titlebar else { return }
             titlebar.titleVisibility = .hidden
             // An empty unified toolbar: it only makes the bar taller, which puts the window's
