@@ -252,7 +252,7 @@ Settings…, ⌘,), which needs `UIApplicationSupportsMultipleScenes` in `Nurby-
 Windows (`Windows.swift`): each main window (`WindowRoot`, `WindowGroup(for: WindowTarget)`) has its own `DesignModel` (SolidCraft session)
 and `AgentSession`, and is presented with what it shows (`WindowTarget`: a design or drawing by file name, nil = start page), kept current
 by `RootView.shown`. On the Mac File ▸ New Window (⌘N) opens a start page, design and drawing cards have "Open in New Window", and opening
-one another window shows (`OpenWindows.shared`) brings that window forward instead (two sessions on one file would save over each other;
+one another window shows (`OpenWindows.shared`) brings that window forward instead and closes the start page it was picked from (two sessions on one file would save over each other;
 Rename / Delete are off for those). Agents share settings: a change to the provider, a key, the sign-in or the model posts
 `NurbyAgentSettingsChanged` and the other windows' agents reread UserDefaults and the Keychain (`reloadSettings`); the Settings window has an
 agent of its own. `resumePending` leaves a step to the window showing its design, and one window at a time per step (`resumingChats`).

@@ -13,6 +13,8 @@ struct StartView: View {
     var openInWindow: ((WindowTarget) -> Void)? = nil
     /// Whether another window shows a design or drawing (it opens there, and isn't renamed or deleted from here).
     var shownElsewhere: (WindowTarget) -> Bool = { _ in false }
+    /// Mac: closes this window, once the window that already shows what was picked has come forward.
+    var closeWindow: () -> Void = {}
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scenePhase
     @State private var designs: [DesignModel.SavedDesign] = []
@@ -212,7 +214,7 @@ struct StartView: View {
 
     /// Read a DXF or DWG (a picked file is copied into Drawings first) and show it.
     private func showDrawing(_ url: URL) {
-        if let openInWindow, shownElsewhere(.drawing(url)) { openInWindow(.drawing(url)); return }
+        if let openInWindow, shownElsewhere(.drawing(url)) { openInWindow(.drawing(url)); closeWindow(); return }
         busy = true
         Task {
             do { openDrawing(try await DrawingDocument.open(url)) } catch { drawingError = error.localizedDescription }
@@ -223,7 +225,7 @@ struct StartView: View {
 
     private func openDesign(_ d: DesignModel.SavedDesign) {
         // Open in another window: that window comes forward (two sessions on one file would save over each other).
-        if let openInWindow, shownElsewhere(.design(d.url)) { openInWindow(.design(d.url)); return }
+        if let openInWindow, shownElsewhere(.design(d.url)) { openInWindow(.design(d.url)); closeWindow(); return }
         if d.url.path == design.path { open(); return }
         run { await design.open(d.url) }
     }

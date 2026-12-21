@@ -113,6 +113,7 @@ struct RootView: View {
     @State private var push = AIProxyPush.shared
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismissWindow) private var dismissWindow
 
     /// What this window shows now.
     private var shown: WindowTarget? {
@@ -164,7 +165,8 @@ struct RootView: View {
                 StartView(design: design, agent: agent, open: { withAnimation(.push) { inStudio = true } },
                           openDrawing: { d in withAnimation(.push) { drawing = d } },
                           openSettings: openSettings,
-                          openInWindow: openInWindowAction, shownElsewhere: shownElsewhere)
+                          openInWindow: openInWindowAction, shownElsewhere: shownElsewhere,
+                          closeWindow: { dismissWindow() })
                     .transition(.pushedAside)
             }
         }
