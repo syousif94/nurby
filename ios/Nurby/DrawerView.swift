@@ -113,10 +113,7 @@ struct DrawerView: View {
             }
             .tint(.primary)
 
-            Picker("Section", selection: $tab) {
-                ForEach(DrawerTab.allCases, id: \.self) { Text($0.rawValue) }
-            }
-            .pickerStyle(.segmented)
+            GlassTabs(tabs: DrawerTab.allCases, selection: $tab) { $0.rawValue }
 
             if let v = design.viewingVersion {
                 HStack(spacing: 8) {

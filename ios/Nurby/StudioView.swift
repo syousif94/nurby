@@ -9,6 +9,8 @@ import UIKit
 /// drags to resize them (40–70% of the screen each, 80–95% on a small screen; the row scrolls when they don't fit), and
 /// their top edge drags to resize, or down to put them away; the tools above them drag the same
 /// way. What is selected shows beside the tools there (top left with the side sidebar). Pen markup freezes the view and draws on it.
+/// On the Mac (window wider than tall, `split`) the editor is on the left and the agent on the right,
+/// each the full height, with the tools at the bottom between them.
 struct StudioView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.horizontalSizeClass) private var hSize
@@ -72,7 +74,20 @@ struct StudioView: View {
     /// The agent shrinks to its composer while editing, but only in the side sidebar, where it is
     /// stacked under the editor and the two share the height. Along the bottom the panels sit side
     /// by side (or on their own pages), so the chat keeps its full height.
-    private var agentCollapsed: Bool { editing && !docked }
+    private var agentCollapsed: Bool { editing && !docked && !split }
+    #if targetEnvironment(macCatalyst)
+    private let mac = true
+    #else
+    private let mac = false
+    #endif
+    /// The Mac's layout: editor left, agent right, each the full height, the tools between them.
+    private var split: Bool { mac && !docked && layoutSize.width >= 1000 }
+    /// The width each side panel covers in the Mac's layout (0 when put away).
+    private var sideCover: CGFloat { split ? max(sidebarWidth + margin * 2 - sidebarOffset, 0) : 0 }
+    /// How much of the 3D view's width is open, for framing the part.
+    private var viewShare: CGFloat {
+        split && screen.width > 0 ? max(0.9 * (screen.width - sideCover * 2) / screen.width, 0.2) : 0.9
+    }
     /// A sketch or a feature panel is open: the agent shrinks to its composer.
     private var editing: Bool { design.sketch != nil || panel != nil }
     /// Panels along the bottom, side by side: the window is taller than it is wide.
@@ -145,7 +160,7 @@ struct StudioView: View {
             Theme.ground(scheme).ignoresSafeArea()
             ViewportView(meshes: design.meshes, revision: design.revision, selection: design.selection, affected: design.affected,
                          sketch: design.sketch, sketchCenter: sketcher.center, sketchPPM: sketcher.ppm,
-                         visibleWidth: 0.9, offscreen: reserved, offscreenBottom: reservedBottom, layoutKey: docked ? 1 : 0,
+                         visibleWidth: viewShare, offscreen: reserved, offscreenBottom: reservedBottom, layoutKey: docked ? 1 : split ? 2 : 0,
                          handle: viewport, onResize: { sketcher.size = $0 },
                          regions: design.sketch == nil ? design.regionPick : nil,
                          onRegion: { design.toggleRegion($0) }, sketches: design.sketches,
@@ -188,32 +203,15 @@ struct StudioView: View {
                 .ignoresSafeArea()
             }
 
-            // The tools, centred in the part of the screen the sidebar leaves.
+            // The tools, centred in the part of the screen the sidebar leaves (between the panels on the Mac).
             HStack(spacing: 0) {
+                if split { Color.clear.frame(width: sideCover) }
                 VStack {
                     Spacer()
                     VStack(alignment: .trailing, spacing: 10) {
                         if narrow && sidebarAway { sidebarButton }
                         HStack(alignment: .bottom, spacing: 10) {
-                            if let sketch = design.sketch {
-                                SketchBar(design: design, sketch: sketch, controller: sketcher, blocked: toolsAxis == .vertical,
-                                          cancel: { leaveSketch() }, extrude: extrudeFromSketch)
-                            } else {
-                                // A resize that starts on a tool doesn't run it when the finger lifts.
-                                OperationsBar(design: design, blocked: toolsAxis == .vertical, feature: { open($0, editing: nil) }) { prompt in
-                                    draft = prompt
-                                    reveal()
-                                    withAnimation { showDock(2) }
-                                    composerFocused = true
-                                }
-                                // Never squeezed out by the selection beside it.
-                                .frame(minWidth: 140)
-                                .layoutPriority(1)
-                                if showSelectionPill {
-                                    SelectionPill(design: design, expanded: $selectionExpanded)
-                                        .transition(.move(edge: .trailing).combined(with: .opacity))
-                                }
-                            }
+                            tools
                             if !narrow && sidebarAway { sidebarButton }
                         }
                         .animation(.snappy(duration: 0.3), value: showSelectionPill)
@@ -246,18 +244,35 @@ struct StudioView: View {
                 // strip down the right is a safe-area inset even upright, and a scroll view inside
                 // a safe-area-bound parent can't reach past it (it would clip and centre short).
                 dock.ignoresSafeArea(.container, edges: .horizontal)
+            } else if split {
+                // The Mac: the editor down the left side and the agent down the right. Either
+                // one's inner edge drags sideways to put both away.
+                HStack(spacing: 0) {
+                    editor
+                        .frame(width: sidebarWidth)
+                        .overlay(alignment: .trailing) { slideHandle(-1).offset(x: margin + 6) }
+                        .padding(margin)
+                        .offset(x: -sidebarOffset)
+                    Spacer(minLength: 0)
+                    agentPanel
+                        .frame(width: sidebarWidth)
+                        .overlay(alignment: .leading) { slideHandle().offset(x: -margin - 6) }
+                        .padding(margin)
+                        .offset(x: sidebarOffset)
+                }
+                .ignoresSafeArea(.container, edges: .horizontal)
             } else {
                 HStack(spacing: 0) {
                     Spacer(minLength: 0)
                     sidebar
                         .frame(width: sidebarWidth)
-                        .overlay(alignment: .leading) { slideHandle.offset(x: -margin - 6) }
+                        .overlay(alignment: .leading) { slideHandle().offset(x: -margin - 6) }
                         .padding(margin)
                         .offset(x: sidebarOffset)
                 }
                 .ignoresSafeArea(.container, edges: .trailing)   // to the screen edge, past `cameraStrip`
                 .overlay(alignment: .trailing) {
-                    if sidebarOffset > 0 { slideHandle }   // pull it back from the right edge
+                    if sidebarOffset > 0 { slideHandle() }   // pull it back from the right edge
                 }
             }
 
@@ -371,9 +386,32 @@ struct StudioView: View {
         keyboardUp = !covered.isNull && covered.height > 120 && covered.width > bounds.width * 0.4
     }
 
+    /// The operations (or, in a sketch, the sketch tools), with the selection beside them along the bottom.
+    @ViewBuilder private var tools: some View {
+        if let sketch = design.sketch {
+            SketchBar(design: design, sketch: sketch, controller: sketcher, blocked: toolsAxis == .vertical,
+                      cancel: { leaveSketch() }, extrude: extrudeFromSketch)
+        } else {
+            // A resize that starts on a tool doesn't run it when the finger lifts.
+            OperationsBar(design: design, blocked: toolsAxis == .vertical, feature: { open($0, editing: nil) }) { prompt in
+                draft = prompt
+                reveal()
+                withAnimation { showDock(2) }
+                composerFocused = true
+            }
+            // Never squeezed out by the selection beside it.
+            .frame(minWidth: 140)
+            .layoutPriority(1)
+            if showSelectionPill {
+                SelectionPill(design: design, expanded: $selectionExpanded)
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+        }
+    }
+
     private var sidebarButton: some View {
         Button { reveal() } label: {
-            Image(systemName: docked ? "rectangle.bottomhalf.inset.filled" : "sidebar.right").font(.system(size: 18))
+            Image(systemName: docked ? "rectangle.bottomhalf.inset.filled" : split ? "sidebar.squares.left" : "sidebar.right").font(.system(size: 18))
                 .frame(width: 52, height: 52)
         }
         .tint(.primary)
@@ -409,8 +447,8 @@ struct StudioView: View {
         }
     }
 
-    /// The drawer's own back button: only along the bottom (the side layout has `backButton`).
-    private var drawerBack: (() -> Void)? { docked ? { leave() } : nil }
+    /// The drawer's own back button: along the bottom and on the Mac (the iPad's side layout has `backButton`).
+    private var drawerBack: (() -> Void)? { docked || split ? { leave() } : nil }
     /// While a sketch is open, a tap on the drawer (but undo / redo) asks to save or discard it.
     private var sketchLock: (() -> Void)? { design.sketch != nil ? { leaveSketch() } : nil }
     private func undoPending() -> Bool { design.sketch != nil && sketcher.undoPending() }
@@ -431,9 +469,11 @@ struct StudioView: View {
     /// feature panel open).
     private var selectionOverlay: some View {
         HStack(spacing: 0) {
+            if split { Color.clear.frame(width: sideCover).allowsHitTesting(false) }
             VStack(spacing: 0) {
                 HStack(alignment: .top, spacing: 10) {
-                    if !docked && markupBase == nil { backButton }
+                    // On the Mac the drawer's header has it, unless the panels are away.
+                    if !docked && markupBase == nil && (!split || sidebarAway) { backButton }
                     if !docked && design.sketch == nil && panel == nil && markupBase == nil && !design.selection.isEmpty {
                         SelectionPanel(design: design)
                             .transition(.scale(scale: 0.92, anchor: .topLeading).combined(with: .opacity))
@@ -515,7 +555,7 @@ struct StudioView: View {
                     .transition(.move(edge: .trailing).combined(with: .opacity))
             } else {
                 DrawerView(design: design, tab: $drawerTab, hide: hide,
-                       hideSymbol: docked ? "rectangle.bottomhalf.inset.filled" : "sidebar.right",
+                       hideSymbol: docked ? "rectangle.bottomhalf.inset.filled" : split ? "sidebar.squares.left" : "sidebar.right",
                        goHome: drawerBack, locked: sketchLock, undoPending: undoPending,
                            editFeature: { f in if let kind = DrawerView.editable(f) { open(kind, editing: f) } })
                     .transition(.move(edge: .leading).combined(with: .opacity))
@@ -713,19 +753,20 @@ struct StudioView: View {
     }
 
     /// A thin invisible strip that slides the sidebar on or off screen.
-    private var slideHandle: some View {
+    /// `towards` is the way the panel goes away: 1 to the right, -1 (the Mac's editor) to the left.
+    private func slideHandle(_ towards: CGFloat = 1) -> some View {
         Color.clear
             .frame(width: 22)
             .frame(maxHeight: .infinity)
             .contentShape(.rect)
             .gesture(DragGesture(minimumDistance: 6, coordinateSpace: .global)
-                .onChanged { slide = $0.translation.width }
-                .onEnded(settleSlide))
+                .onChanged { slide = $0.translation.width * towards }
+                .onEnded { settleSlide($0, towards) })
     }
 
-    private func settleSlide(_ v: DragGesture.Value) {
+    private func settleSlide(_ v: DragGesture.Value, _ towards: CGFloat) {
         let off = sidebarOff
-        let end = (showSidebar ? 0 : off) + v.predictedEndTranslation.width
+        let end = (showSidebar ? 0 : off) + v.predictedEndTranslation.width * towards
         withAnimation(.spring(duration: 0.35)) {
             showSidebar = end < off / 2
             slide = 0
@@ -750,7 +791,8 @@ struct StudioView: View {
 
     /// The 3D view runs under the sidebar but also extends this far past the screen's left edge,
     /// so its centre (where the camera looks) is the middle of the area the sidebar leaves open.
-    private var reserved: CGFloat { docked ? 0 : max(sidebarWidth + margin - sidebarOffset, 0) }
+    /// (On the Mac the panels on both sides are the same width, so it is already in the middle.)
+    private var reserved: CGFloat { docked || split ? 0 : max(sidebarWidth + margin - sidebarOffset, 0) }
     /// With the panels along the bottom, the 3D view runs this far past the screen's top edge so
     /// its centre is the middle of the area above the panels and tools.
     private var reservedBottom: CGFloat { dockVisible > 0 ? dockVisible + toolsBand : 0 }
@@ -758,6 +800,10 @@ struct StudioView: View {
     /// The part of the viewport on screen and clear of the sidebar and tools (viewport coordinates).
     private var visibleArea: CGRect {
         let s = sketcher.size
+        // The Mac: between the two panels, above the tools.
+        if split {
+            return CGRect(x: sideCover + 20, y: 60, width: max(s.width - sideCover * 2 - 40, 100), height: max(s.height - 150, 100))
+        }
         let below = reservedBottom > 0 ? reservedBottom * 2 + 10 : 90
         return CGRect(x: reserved + 20, y: reservedBottom + 60, width: max(s.width - reserved * 2 - 40, 100), height: max(s.height - 60 - below, 100))
     }

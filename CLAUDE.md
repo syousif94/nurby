@@ -39,6 +39,10 @@ After each change: build, commit, and deploy to SelfStore if it is running here 
   content blocks (thinking included) on the assistant message as `_anthropic` to send back unchanged
   (`_`-prefixed keys are stripped for OpenRouter). The agent calls exactly SolidCraft's MCP tools. No private agent API: the UI runs the same engine commands.
 
+- Mac (`StudioView.split`, window wider than tall): the editor is down the left side and the agent down the right, each the full
+  height, with the tools at the bottom between them; hiding puts both away. Same in Traces. The drawer's sections are
+  `GlassTabs` (`Theme.swift`, same in Traces), not a segmented picker.
+
 ## Build
 - Toolchain: `rust-toolchain.toml` (Rust 1.99.1, as SolidCraft pins), iOS + Mac Catalyst targets included.
 - Mac app: scheme `Nurby-Mac` builds the same app with Mac Catalyst (not sandboxed, signed ad hoc like Traces' Mac app):

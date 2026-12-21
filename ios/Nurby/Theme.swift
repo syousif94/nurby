@@ -38,3 +38,38 @@ struct HeaderIcon: View {
             .contentShape(.circle)
     }
 }
+
+/// A panel's sections: one glass capsule across the panel, each tab the same width, the one in
+/// view tinted like a tool in use. Same as Traces'.
+struct GlassTabs<Tab: Hashable>: View {
+    let tabs: [Tab]
+    @Binding var selection: Tab
+    let title: (Tab) -> String
+    @Namespace private var marker
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(tabs, id: \.self) { t in
+                let on = t == selection
+                Button { withAnimation(.snappy(duration: 0.25)) { selection = t } } label: {
+                    Text(title(t))
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                        .frame(maxWidth: .infinity).frame(height: 34)
+                        .foregroundStyle(on ? Theme.accent : Color.secondary)
+                        .background {
+                            if on { Capsule().fill(Theme.accent.opacity(0.16)).matchedGeometryEffect(id: "on", in: marker) }
+                        }
+                        .contentShape(.capsule)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+        .padding(4)
+        .frame(maxWidth: .infinity)
+        .glassEffect(in: .capsule)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Section")
+    }
+}
