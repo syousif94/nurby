@@ -9,9 +9,8 @@ import UIKit
 /// drags to resize them (40–70% of the screen each, 80–95% on a small screen; the row scrolls when they don't fit), and
 /// their top edge drags to resize, or down to put them away; the tools above them drag the same
 /// way. What is selected shows beside the tools there (top left with the side sidebar). Pen markup freezes the view and draws on it.
-/// On the Mac (window wider than tall, `split`) the editor is on the left, from the top of the window
-/// down to the tools, and the agent on the right, the full height; the tools run along the bottom from the
-/// left edge to the agent. Each panel hides on its own and its inner edge drags to set its width.
+/// On the Mac (window wider than tall, `split`) the editor is on the left and the agent on the right, each
+/// from the top of the window down to the tools, which sit centred along the bottom under both. Each panel hides on its own and its inner edge drags to set its width.
 struct StudioView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.horizontalSizeClass) private var hSize
@@ -220,8 +219,8 @@ struct StudioView: View {
                 .ignoresSafeArea()
             }
 
-            // The tools, centred in the part of the screen the sidebar leaves (on the Mac, from the
-            // left edge to the agent: the editor ends above them).
+            // The tools, centred in the part of the screen the sidebar leaves (on the Mac, in the
+            // middle of the window: both panels end above them).
             HStack(spacing: 0) {
                 VStack {
                     Spacer()
@@ -243,8 +242,7 @@ struct StudioView: View {
                     .animation(.easeOut(duration: 0.2), value: keyboardUp)
                 }
                 .frame(maxWidth: .infinity)
-                if split { Color.clear.frame(width: agentCover) }
-                else if !docked { Color.clear.frame(width: max(sidebarWidth + margin * 2 - sidebarOffset - insets.trailing, 0)) }
+                if !docked && !split { Color.clear.frame(width: max(sidebarWidth + margin * 2 - sidebarOffset - insets.trailing, 0)) }
             }
             // Docked (upright), the side insets are only the camera's strip up top: the tools run
             // along the bottom under it, edge to edge. Beside the sidebar they sit right at the
@@ -264,8 +262,8 @@ struct StudioView: View {
                 // a safe-area-bound parent can't reach past it (it would clip and centre short).
                 dock.ignoresSafeArea(.container, edges: .horizontal)
             } else if split {
-                // The Mac: the editor down the left side, from the top of the window to the tools, and
-                // the agent down the right, the full height. Each one's inner edge drags to set its
+                // The Mac: the editor down the left side and the agent down the right, each from the
+                // top of the window to the tools. Each one's inner edge drags to set its
                 // width (far enough in, to put it away).
                 HStack(spacing: 0) {
                     editor
@@ -277,7 +275,7 @@ struct StudioView: View {
                     agentPanel
                         .frame(width: agentW)
                         .overlay(alignment: .leading) { widthHandle(drawer: false).offset(x: -margin - 4) }
-                        .padding(margin)
+                        .padding(EdgeInsets(top: margin, leading: margin, bottom: 14 + 56 + gap, trailing: margin))
                         .offset(x: showAgent ? 0 : agentW + margin * 2 + 16)
                 }
                 .ignoresSafeArea(.container, edges: [.horizontal, .top])

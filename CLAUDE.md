@@ -39,8 +39,8 @@ After each change: build, commit, and deploy to SelfStore if it is running here 
   content blocks (thinking included) on the assistant message as `_anthropic` to send back unchanged
   (`_`-prefixed keys are stripped for OpenRouter). The agent calls exactly SolidCraft's MCP tools. No private agent API: the UI runs the same engine commands.
 
-- Mac (`StudioView.split`, window wider than tall): the editor is down the left side, from the top of the window to just above
-  the tools, and the agent down the right, the full height; the tools run along the bottom from the left edge to the agent. Each
+- Mac (`StudioView.split`, window wider than tall): the editor is down the left side and the agent down the right, each from the top of
+  the window to just above the tools, which sit centred along the bottom under both. Each
   panel hides on its own (`showSidebar` = the editor, `showAgent`; a glass button top left / top right brings it back) and its inner
   edge drags to set its width (`macDrawerWidth` / `macAgentWidth`, `widthHandle`). Same in Traces. The drawer's sections are
   `GlassTabs` (`Theme.swift`, same in Traces), not a segmented picker.
