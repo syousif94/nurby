@@ -12,6 +12,7 @@ crate-type = ["lib", "staticlib"]
 uniffi = "0.32"
 thiserror = "2"
 serde_json = "1"
+dxf = "0.6"
 solidcraft-mcp = { path = "../../vendor/solidcraft/crates/mcp" }
 solidcraft-engine = { path = "../../vendor/solidcraft/crates/engine" }
 solidcraft-viewport = { path = "../../vendor/solidcraft/crates/viewport" }

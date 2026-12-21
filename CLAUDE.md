@@ -15,7 +15,7 @@ After each change: build, commit, and deploy to SelfStore if it is running here 
 - `crates/nurby-core` — Rust, exported to Swift with UniFFI. `Studio` = one open design: a headless
   SolidCraft session behind SolidCraft's own in-process MCP `Server` (tools, instructions, argument
   checks, path scope = `DesignModel.filesDir`: the app's Documents folder on iPhone/iPad, ~/Documents/Nurby on the Mac). All calls run on one worker thread (SolidCraft's
-  session is single-threaded). Exposes `tools_json`, `call_tool`, `execute`, `inspect_json`, `meshes`.
+  session is single-threaded). Exposes `tools_json`, `call_tool`, `execute`, `inspect_json`, `meshes`; apart from the studio, `read_dxf_drawing` (DXF viewer, below).
   Swift never holds kernel pointers.
 - `crates/uniffi-bindgen` — generates the Swift bindings (UniFFI 0.32, proc-macro style).
 - `ios/` — SwiftUI app (XcodeGen spec in `ios/project.yml`, iOS 26, Liquid Glass):
@@ -206,5 +206,20 @@ pages that slide (`AgentPanel.chatList` / `transcript`); typing on the list filt
 design's chats are deleted (`DesignModel.onDelete`).
 Agent panel layout: the pages fill the glass panel; the header (one glass bar: back + "Chat", then cost, new chat, settings) and the
 composer each float on their own glass (`safeAreaInset` top and bottom), so the chat scrolls under both to the panel's edges. Traces' panel is the same. The chat list has no welcome text, just the chats (or examples).
+DXF drawings (`crates/nurby-core/src/drawing.rs`, `DrawingModel.swift`, `DrawingView.swift`): a .dxf is not a design, it opens in its own
+viewer to look at and measure (start page "Open drawing", "Import file" on a .dxf, a "Drawings" row of the ones opened, and "Open With
+Nurby" from Finder / Files through the `com.autodesk.dxf` document type in both Info.plists → `RootView.onOpenURL`). `read_dxf_drawing`
+reads the file with the `dxf` crate (ixmilia/dxf-rs; ASCII and binary, not SolidCraft's own `sketch.insert_dxf` reader, and never through
+the session) and flattens model space to mm (`$INSUNITS`): lines, arcs, circles, points, sampled paths (ellipse, spline, arcs under an
+uneven block scale), text; polyline bulges are true arcs, INSERTs are expanded (nested, arrays, mirrored; layer 0 / by-block colour take the
+reference's), a DIMENSION draws its block; what isn't drawn (HATCH…) is counted in `Drawing.skipped`. The picked file is copied to
+`filesDir/Drawings`; measurements, hidden layers and the unit are saved beside it (`.<file>.measures.json`) as they change.
+`DrawingDocument` holds the view (`center`, `ppm`) and tools: Select (tap an entity: length, ⌀/R, angle, area of a closed one; orange),
+Distance (two points by taps, or one drag from the first to the second) and Angle (two lines). Distance points snap like the sketcher's
+(`DrawingDocument.snap`): the nearest of end, centre, crossing, midpoint > perpendicular from the first point > on curve > level / upright with the first
+point; same orange markers, labels, dashed guides and haptic tick. Curves are found through a grid (`DrawingData.Grid`) and drawn as one
+`Path` per layer and colour under the view transform. Mouse / trackpad: drag pans (Select, Angle), a trackpad scroll pans, a mouse wheel
+and pinch zoom about the pointer, hover shows the snap, Esc cancels. Layer rows have eye toggles. A file with no unit shows its numbers as they are.
+Tests: `cargo test -p nurby-core drawing`.
 Not yet: arcs in the touch sketcher,
 voice input, a Metal/wgpu viewport, the 60 fps / 50-feature gate on an iPad.

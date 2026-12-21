@@ -17,6 +17,9 @@ struct RootView: View {
     @State private var design = DesignModel()
     @State private var agent = AgentSession()
     @State private var inStudio = false
+    /// The DXF drawing being looked at, over the start page.
+    @State private var drawing: DrawingDocument?
+    @State private var drawingError: String?
     @State private var showSettings = false
     @State private var push = AIProxyPush.shared
     @Environment(\.scenePhase) private var scenePhase
@@ -26,7 +29,12 @@ struct RootView: View {
         // without a navigation stack: a pushed screen keeps the hidden status bar's safe area
         // (a strip down the side on the iPhone Duo), so the studio would stop short of the edge.
         ZStack {
-            if inStudio {
+            if let drawing {
+                DrawingView(doc: drawing, goHome: { withAnimation(.push) { self.drawing = nil } })
+                    .geometryGroup()
+                    .transition(.move(edge: .trailing))
+                    .zIndex(2)
+            } else if inStudio {
                 StudioView(design: design, agent: agent, goHome: { withAnimation(.push) { inStudio = false } },
                            openSettings: { showSettings = true })
                     // Slide as one piece: without it the dock's panels land in place a few frames
@@ -36,11 +44,26 @@ struct RootView: View {
                     .zIndex(1)
             } else {
                 StartView(design: design, agent: agent, open: { withAnimation(.push) { inStudio = true } },
+                          openDrawing: { d in withAnimation(.push) { drawing = d } },
                           openSettings: { showSettings = true })
                     .transition(.pushedAside)
             }
         }
         .sheet(isPresented: $showSettings) { SettingsView(agent: agent) }
+        // A DXF opened from Finder or Files ("Open With Nurby").
+        .onOpenURL { url in
+            guard url.isFileURL, url.pathExtension.lowercased() == "dxf" else { return }
+            Task {
+                do {
+                    let d = try await DrawingDocument.open(url)
+                    showSettings = false
+                    withAnimation(.push) { drawing = d }
+                } catch { drawingError = error.localizedDescription }
+            }
+        }
+        .alert("Couldn't open the drawing", isPresented: Binding(get: { drawingError != nil }, set: { if !$0 { drawingError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(drawingError ?? "") }
         .task {
             agent.askNotifications = { AIProxyPush.shared.askPermission() }
             push.agent = agent

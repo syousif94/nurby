@@ -10,6 +10,9 @@
 
 uniffi::setup_scaffolding!();
 
+mod drawing;
+pub use drawing::*;
+
 use serde_json::{Value, json};
 use solidcraft_engine::Session;
 use solidcraft_engine::schema::ParamCheck;

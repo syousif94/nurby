@@ -7,11 +7,17 @@ struct StartView: View {
     let design: DesignModel
     @Bindable var agent: AgentSession
     var open: () -> Void
+    var openDrawing: (DrawingDocument) -> Void
     var openSettings: () -> Void
     @Environment(\.colorScheme) private var scheme
     @State private var designs: [DesignModel.SavedDesign] = []
     @State private var prompt = ""
     @State private var importing = false
+    /// The file picker is up for a DXF drawing (else for a CAD file to import as a design).
+    @State private var pickingDrawing = false
+    @State private var drawings: [DrawingDocument.SavedDrawing] = []
+    @State private var deletingDrawing: DrawingDocument.SavedDrawing?
+    @State private var drawingError: String?
     @State private var deleting: DesignModel.SavedDesign?
     @State private var busy = false
     @State private var renaming: DesignModel.SavedDesign?
@@ -29,6 +35,7 @@ struct StartView: View {
                     promptCard
                     actions
                     recents
+                    if !drawings.isEmpty { recentDrawings }
                 }
                 .padding(.horizontal, 24)
                 .padding(.vertical, 20)
@@ -37,10 +44,22 @@ struct StartView: View {
             }
             if busy { ProgressView().controlSize(.large).padding(24).glassEffect(in: .rect(cornerRadius: 20)) }
         }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.item]) { result in
+        .fileImporter(isPresented: $importing, allowedContentTypes: pickingDrawing ? [UTType(filenameExtension: "dxf") ?? .data] : [.item]) { result in
             guard case .success(let url) = result else { return }
-            run { await design.importFile(url) }
+            // A DXF is a drawing to look at and measure, not a design.
+            if url.pathExtension.lowercased() == "dxf" { showDrawing(url) } else { run { await design.importFile(url) } }
         }
+        .confirmationDialog("Delete \(deletingDrawing?.name ?? "")?", isPresented: Binding(get: { deletingDrawing != nil }, set: { if !$0 { deletingDrawing = nil } }), titleVisibility: .visible) {
+            Button("Delete", role: .destructive) {
+                if let d = deletingDrawing { DrawingDocument.delete(d); reload() }
+                deletingDrawing = nil
+            }
+        } message: {
+            Text("Nurby's copy of the drawing and its measurements are removed. This can't be undone.")
+        }
+        .alert("Couldn't open the drawing", isPresented: Binding(get: { drawingError != nil }, set: { if !$0 { drawingError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(drawingError ?? "") }
         .confirmationDialog("Delete \(deleting?.name ?? "")?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
             Button("Delete", role: .destructive) {
                 if let d = deleting { Task { await design.delete(d.url); reload() } }
@@ -109,7 +128,8 @@ struct StartView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 12) {
                 actionButton("New design", "plus") { run { await design.newDesign() } }
-                actionButton("Import file", "square.and.arrow.down") { importing = true }
+                actionButton("Import file", "square.and.arrow.down") { pickingDrawing = false; importing = true }
+                actionButton("Open drawing", "ruler") { pickingDrawing = true; importing = true }
                 if let last = designs.first {
                     actionButton("Continue \(last.name)", "arrow.uturn.right") { openDesign(last) }
                 }
@@ -155,7 +175,35 @@ struct StartView: View {
         }
     }
 
-    private func reload() { designs = DesignModel.savedDesigns() }
+    private var recentDrawings: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Drawings").font(.title3.weight(.semibold))
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
+                ForEach(drawings) { d in
+                    Button { showDrawing(d.url) } label: { DrawingCard(drawing: d) }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            Button("Open", systemImage: "arrow.up.forward.app") { showDrawing(d.url) }
+                            ShareLink(item: d.url) { Label("Share…", systemImage: "square.and.arrow.up") }
+                            Divider()
+                            Button("Delete", systemImage: "trash", role: .destructive) { deletingDrawing = d }
+                        }
+                }
+            }
+        }
+    }
+
+    private func reload() { designs = DesignModel.savedDesigns(); drawings = DrawingDocument.saved() }
+
+    /// Read a DXF (a picked file is copied into Drawings first) and show it.
+    private func showDrawing(_ url: URL) {
+        busy = true
+        Task {
+            do { openDrawing(try await DrawingDocument.open(url)) } catch { drawingError = error.localizedDescription }
+            busy = false
+            reload()
+        }
+    }
 
     private func openDesign(_ d: DesignModel.SavedDesign) {
         if d.url.path == design.path { open(); return }
@@ -209,6 +257,25 @@ private struct DesignCard: View {
         }
         .padding(8)
         .glassEffect(in: .rect(cornerRadius: 24))
+        .contentShape(.rect)
+    }
+}
+
+private struct DrawingCard: View {
+    let drawing: DrawingDocument.SavedDrawing
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "ruler").font(.system(size: 20, weight: .light)).foregroundStyle(.secondary)
+                .frame(width: 44, height: 44).background(.primary.opacity(0.06), in: .rect(cornerRadius: 12, style: .continuous))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(drawing.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                Text(drawing.modified, format: .relative(presentation: .named)).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(10)
+        .glassEffect(in: .rect(cornerRadius: 22))
         .contentShape(.rect)
     }
 }
