@@ -160,29 +160,35 @@ final class AgentSession {
 
     /// The current provider's key (Keychain; AI Proxy's comes from signing in).
     var apiKey: String? {
-        get { provider == .aiProxy ? proxyAccount?.key : keys[provider] }
-        set {
-            if provider == .aiProxy { if newValue == nil { proxySignOut() }; return }
-            keys[provider] = newValue?.isEmpty == false ? newValue : nil
-            Keychain.write(provider.keyAccount, keys[provider])
-            if provider == .anthropic || provider == .openAI { models = [] }
-            settingsChanged()
-        }
+        get { key(for: provider) }
+        set { setKey(newValue, for: provider) }
+    }
+    /// A provider's key, whether or not the agent runs on it (Settings looks at the others too).
+    func key(for p: Provider) -> String? { p == .aiProxy ? proxyAccount?.key : keys[p] }
+    func setKey(_ new: String?, for p: Provider) {
+        if p == .aiProxy { if new == nil { proxySignOut() }; return }
+        keys[p] = new?.isEmpty == false ? new : nil
+        Keychain.write(p.keyAccount, keys[p])
+        if p == provider, p == .anthropic || p == .openAI { models = [] }
+        settingsChanged()
     }
     func hasKey(_ p: Provider) -> Bool { p == .aiProxy ? proxyAccount != nil : !(keys[p] ?? "").isEmpty }
     var hasKey: Bool { hasKey(provider) }
 
     /// The current provider's model id.
     var model: String {
-        get { chosen[provider] ?? "" }
-        set {
-            chosen[provider] = newValue
-            UserDefaults.standard.set(newValue, forKey: AgentSession.defaultsKey("model", provider))
-            guard !newValue.isEmpty else { return }
-            recents[provider] = Array(([newValue] + recentModels.filter { $0 != newValue }).prefix(5))
-            UserDefaults.standard.set(recents[provider], forKey: AgentSession.defaultsKey("recentModels", provider))
-            settingsChanged()
-        }
+        get { model(for: provider) }
+        set { setModel(newValue, for: provider) }
+    }
+    /// A provider's model, whether or not the agent runs on it.
+    func model(for p: Provider) -> String { chosen[p] ?? "" }
+    func setModel(_ id: String, for p: Provider) {
+        chosen[p] = id
+        UserDefaults.standard.set(id, forKey: AgentSession.defaultsKey("model", p))
+        guard !id.isEmpty else { return }
+        recents[p] = Array(([id] + (recents[p] ?? []).filter { $0 != id }).prefix(5))
+        UserDefaults.standard.set(recents[p], forKey: AgentSession.defaultsKey("recentModels", p))
+        settingsChanged()
     }
 
     // MARK: Settings shared between windows
@@ -249,19 +255,7 @@ final class AgentSession {
         loadingModels = true
         defer { loadingModels = false }
         do {
-            var list: [ModelInfo]
-            switch p {
-            case .anthropic: list = try await Anthropic.models(key: keys[p] ?? "")
-            case .openRouter: list = try await OpenRouter.toolModels()
-            case .openAI: list = try await OpenRouter.openAIModels(key: keys[p] ?? "")
-            case .aiProxy:
-                guard let account else { return }
-                list = try await OpenRouter.toolModels(base: account.baseURL, key: account.key, service: "Nurby AI")
-                // The Test server's free model calls no tools, so the list leaves it out: offer it for flow tests.
-                if server == .test && !list.contains(where: { $0.id == AIProxy.echoModel }) {
-                    list.insert(ModelInfo(id: AIProxy.echoModel, name: "Nurby AI: Echo (test, free)", acceptsImages: true), at: 0)
-                }
-            }
+            let list = try await listModels(for: p)
             guard p == provider, p != .aiProxy || (server == proxyServer && account == proxyAccount) else { return }
             models = list
             modelError = nil
@@ -269,6 +263,23 @@ final class AgentSession {
         } catch {
             if p == .aiProxy, AIProxy.Failure(error) == .signedOut, account == proxyAccount { proxySignOut(); return }
             if p == provider { modelError = "Couldn't load models: \(error.localizedDescription)" }
+        }
+    }
+
+    /// A provider's models, straight from it (Settings, for a provider the agent isn't running on).
+    func listModels(for p: Provider) async throws -> [ModelInfo] {
+        switch p {
+        case .anthropic: return try await Anthropic.models(key: keys[p] ?? "")
+        case .openRouter: return try await OpenRouter.toolModels()
+        case .openAI: return try await OpenRouter.openAIModels(key: keys[p] ?? "")
+        case .aiProxy:
+            guard let account = proxyAccount else { return [] }
+            var list = try await OpenRouter.toolModels(base: account.baseURL, key: account.key, service: "Nurby AI")
+            // The Test server's free model calls no tools, so the list leaves it out: offer it for flow tests.
+            if proxyServer == .test && !list.contains(where: { $0.id == AIProxy.echoModel }) {
+                list.insert(ModelInfo(id: AIProxy.echoModel, name: "Nurby AI: Echo (test, free)", acceptsImages: true), at: 0)
+            }
+            return list
         }
     }
 

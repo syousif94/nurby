@@ -16,19 +16,44 @@ struct SettingsView: View {
     @State private var status: String?
     @State private var checking = false
     @State private var search = ""
+    /// The provider whose card is in the middle: its key and models show below. The agent runs on
+    /// `agent.provider`, which only the card's Use button changes.
+    @State private var browsing: String
+    /// The models of a provider being looked at that the agent isn't running on.
+    @State private var explored: [ModelInfo] = []
+    @State private var exploredError: String?
+
+    init(agent: AgentSession, inWindow: Bool = false) {
+        self.agent = agent
+        self.inWindow = inWindow
+        _browsing = State(initialValue: agent.provider.rawValue)
+    }
+
+    private var shown: Provider { Provider(rawValue: browsing) ?? agent.provider }
+    private var models: [ModelInfo] { shown == agent.provider ? agent.models : explored }
+    private var modelError: String? { shown == agent.provider ? agent.modelError : exploredError }
+
+    static let cards = [
+        ProviderCardInfo(id: Provider.aiProxy.rawValue, title: "Nurby AI", tagline: "Every model on one bill, no API keys", symbol: "sparkles", look: .house),
+        ProviderCardInfo(id: Provider.openRouter.rawValue, title: "OpenRouter", tagline: "Any tool-calling model, on your own key", symbol: "arrow.triangle.branch", look: .routes),
+        ProviderCardInfo(id: Provider.anthropic.rawValue, title: "Anthropic", tagline: "Claude, straight from Anthropic", symbol: "text.bubble.fill", look: .clay),
+        ProviderCardInfo(id: Provider.openAI.rawValue, title: "OpenAI", tagline: "GPT models, straight from OpenAI", symbol: "circle.hexagongrid.fill", look: .bloom),
+    ]
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    Picker("Provider", selection: $agent.provider) {
-                        ForEach(Provider.allCases) { Text($0.title).tag($0) }
+                    ProviderCarousel(providers: Self.cards, browsing: $browsing, active: agent.provider.rawValue,
+                                     tint: (Theme.accent, .indigo), accent: Theme.accent) { id in
+                        if let p = Provider(rawValue: id) { agent.provider = p }
                     }
-                    .pickerStyle(.menu)
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
                 } header: {
                     Text("Agent")
                 } footer: {
-                    switch agent.provider {
+                    switch shown {
                     case .aiProxy: EmptyView()   // its section says it
                     case .openRouter: Text("Your own OpenRouter key: any model that can call tools, billed to your OpenRouter account. It can search the web (about $0.007 a search, on the same bill).")
                     case .anthropic: Text("Your own Anthropic key: Claude models, straight from Anthropic, billed to your Claude Console account.")
@@ -36,11 +61,11 @@ struct SettingsView: View {
                     }
                 }
 
-                if agent.provider == .aiProxy {
+                if shown == .aiProxy {
                     proxyAccount
                 } else {
                 Section {
-                    SecureField(agent.provider.keyPlaceholder, text: $key)
+                    SecureField(shown.keyPlaceholder, text: $key)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                         .onSubmit(save)
                     HStack {
@@ -48,27 +73,27 @@ struct SettingsView: View {
                         Spacer()
                         if checking { ProgressView() } else if let status { Text(status).font(.footnote).foregroundStyle(.secondary) }
                     }
-                    if agent.hasKey {
-                        Button("Remove key", role: .destructive) { agent.apiKey = nil; key = ""; status = nil }
+                    if agent.hasKey(shown) {
+                        Button("Remove key", role: .destructive) { agent.setKey(nil, for: shown); key = ""; status = nil }
                     }
                 } header: {
-                    Text(agent.provider.keyName)
+                    Text(shown.keyName)
                 } footer: {
-                    Text("Stored in this device's Keychain and sent only to \(agent.provider.host). Get one at [\(agent.provider.keysLabel)](\(agent.provider.keysURL.absoluteString)).")
+                    Text("Stored in this device's Keychain and sent only to \(shown.host). Get one at [\(shown.keysLabel)](\(shown.keysURL.absoluteString)).")
                 }
                 }
 
                 Section {
-                    if agent.provider == .aiProxy && !agent.hasKey {
+                    if shown == .aiProxy && !agent.hasKey(shown) {
                         Text("Sign in to see the models Nurby AI offers.").foregroundStyle(.secondary).font(.footnote)
-                    } else if (agent.provider == .anthropic || agent.provider == .openAI) && !agent.hasKey {
+                    } else if (shown == .anthropic || shown == .openAI) && !agent.hasKey(shown) {
                         Text("Add a key to see the models it can use.").foregroundStyle(.secondary).font(.footnote)
-                    } else if agent.models.isEmpty && agent.modelError == nil {
+                    } else if models.isEmpty && modelError == nil {
                         HStack { ProgressView(); Text("Loading models…").foregroundStyle(.secondary) }
                     }
-                    if let e = agent.modelError { Text(e).foregroundStyle(.red).font(.footnote) }
+                    if let e = modelError { Text(e).foregroundStyle(.red).font(.footnote) }
                     ForEach(filtered) { m in
-                        Button { agent.model = m.id } label: {
+                        Button { agent.setModel(m.id, for: shown) } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(m.name).foregroundStyle(.primary)
@@ -76,7 +101,7 @@ struct SettingsView: View {
                                     if let price = m.price { PriceTag(price: price).padding(.top, 1) }
                                 }
                                 Spacer(minLength: 8)
-                                if agent.model == m.id { Image(systemName: "checkmark").foregroundStyle(Theme.accent) }
+                                if agent.model(for: shown) == m.id { Image(systemName: "checkmark").foregroundStyle(Theme.accent) }
                             }
                             .padding(.vertical, 2)
                             .contentShape(.rect)
@@ -84,13 +109,13 @@ struct SettingsView: View {
                         .buttonStyle(.plain)
                     }
                 } header: {
-                    Text(agent.model.isEmpty ? "Model" : "Model · \(agent.model)")
+                    Text(agent.model(for: shown).isEmpty ? "Model" : "Model · \(agent.model(for: shown))")
                 } footer: {
-                    if agent.provider == .openRouter {
+                    if shown == .openRouter {
                         Text("Only models that can call tools are listed; the agent needs tools to build geometry. Prices are dollars per million input / output tokens, from OpenRouter.")
-                    } else if agent.provider == .aiProxy {
+                    } else if shown == .aiProxy {
                         Text("Only models that can call tools are listed; Claude models are the anthropic/… ones. Prices are dollars per million input / output tokens, from Nurby AI.")
-                    } else if agent.provider == .openAI {
+                    } else if shown == .openAI {
                         Text("OpenAI's list has no prices, so chats on these models show tokens, not dollars.")
                     } else {
                         Text("Prices are dollars per million input / output tokens, at Anthropic's list rates.")
@@ -103,14 +128,14 @@ struct SettingsView: View {
             .searchable(text: $search, prompt: "Search models")
             .navigationTitle("Settings")
             .toolbar { if !inWindow { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } } }
-            .task(id: agent.provider) {
+            .task(id: browsing) {
                 key = ""
-                status = agent.hasKey ? "Key saved" : nil
+                status = agent.hasKey(shown) ? "Key saved" : nil
             }
             // Again when the AI Proxy server or sign-in changes (they reset the model list).
-            .task(id: "\(agent.provider.rawValue)|\(agent.proxyServer.rawValue)|\(agent.proxyAccount?.email ?? "-")|\(agent.hasKey)") {
-                await agent.loadModels()
-                if agent.provider == .aiProxy { await agent.refreshProxyStatus() }
+            .task(id: "\(browsing)|\(agent.provider.rawValue)|\(agent.proxyServer.rawValue)|\(agent.proxyAccount?.email ?? "-")|\(agent.hasKey(shown))") {
+                await loadShown()
+                if shown == .aiProxy { await agent.refreshProxyStatus() }
             }
             .sheet(isPresented: $managing, onDismiss: { Task { await agent.refreshProxyStatus() } }) {
                 if let key = agent.proxyAccount?.key { AIProxyManageView(server: agent.proxyServer, key: key) }
@@ -209,26 +234,47 @@ struct SettingsView: View {
         }
     }
 
+    /// Loads the models of the provider being looked at: the agent's own list when it runs on that one.
+    private func loadShown(force: Bool = false) async {
+        let p = shown
+        if p == agent.provider { await agent.loadModels(force: force); return }
+        explored = []
+        exploredError = nil
+        guard p == .openRouter || agent.hasKey(p) else { return }
+        do {
+            let list = try await agent.listModels(for: p)
+            guard p == shown, p != agent.provider else { return }
+            explored = list
+            let chosen = agent.model(for: p)
+            if chosen.isEmpty || (!list.isEmpty && !list.contains(where: { $0.id == chosen })) {
+                agent.setModel(AgentSession.defaultModel(list, p) ?? "", for: p)
+            }
+        } catch {
+            if p == shown { exploredError = "Couldn't load models: \(error.localizedDescription)" }
+        }
+    }
+
     private var filtered: [ModelInfo] {
         let q = search.trimmingCharacters(in: .whitespaces)
-        let list = q.isEmpty ? agent.models : agent.models.filter { $0.name.localizedCaseInsensitiveContains(q) || $0.id.localizedCaseInsensitiveContains(q) }
-        let sorted = list.filter { $0.id == agent.model } + list.filter { $0.id != agent.model }
+        let chosen = agent.model(for: shown)
+        let list = q.isEmpty ? models : models.filter { $0.name.localizedCaseInsensitiveContains(q) || $0.id.localizedCaseInsensitiveContains(q) }
+        let sorted = list.filter { $0.id == chosen } + list.filter { $0.id != chosen }
         return Array(sorted.prefix(200))
     }
 
     private func save() {
         let k = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !k.isEmpty else { return }
-        let provider = agent.provider
+        let provider = shown
         checking = true
         Task {
             do {
                 let result = provider == .anthropic ? try await Anthropic.checkKey(k) : provider == .openAI ? try await OpenRouter.checkOpenAIKey(k) : try await OpenRouter.checkKey(k)
-                guard provider == agent.provider else { checking = false; return }
+                guard provider == shown else { checking = false; return }
                 status = result
-                agent.apiKey = k
+                agent.setKey(k, for: provider)
                 key = ""
-                await agent.loadModels(force: true)
+                await loadShown(force: true)
             } catch {
                 status = error.localizedDescription
             }
@@ -327,41 +373,17 @@ struct PriceTag: View {
 }
 
 #if targetEnvironment(macCatalyst)
-/// Mac: this copy's version, whether it keeps itself current, and what the last check found (`Updater`).
+/// Mac: how this copy stands against the newest release, and whether it keeps itself current (`UpdateCard`).
 private struct UpdateSection: View {
     @State private var automatic = Updater.automatic
-    private let updater = Updater.shared
 
     var body: some View {
         Section {
-            LabeledContent("Version", value: updater.label)
-            if case .unavailable(let why) = updater.state {
-                Text(why).font(.footnote).foregroundStyle(.secondary)
-            } else {
-                Toggle("Update automatically", isOn: $automatic)
-                    .onChange(of: automatic) { _, on in
-                        Updater.automatic = on
-                        if on { Task { await updater.check() } }
-                    }
-                HStack {
-                    Group {
-                        switch updater.state {
-                        case .checking: Text("Checking…")
-                        case .downloading(let name): Text("Downloading \(name)…")
-                        case .ready(let name): Text("\(name) is ready.")
-                        case .failed(let why): Text(why).foregroundStyle(.red)
-                        default: Text(updater.lastChecked == nil ? "Not checked yet." : "Nurby is up to date.")
-                        }
-                    }
-                    .font(.footnote).foregroundStyle(.secondary)
-                    Spacer()
-                    if case .ready = updater.state {
-                        Button("Restart to Update") { updater.restartToUpdate() }
-                    } else {
-                        Button("Check Now") { Task { await updater.check() } }.disabled(!updater.canCheck)
-                    }
+            UpdateCard(app: "Nurby", automatic: $automatic, accent: Theme.accent)
+                .onChange(of: automatic) { _, on in
+                    Updater.automatic = on
+                    if on { Task { await Updater.shared.check() } }
                 }
-            }
         } header: { Text("Updates") } footer: {
             Text("New versions come from Nurby's releases on GitHub, are checked against its developer's signature and go in when you quit.")
         }
