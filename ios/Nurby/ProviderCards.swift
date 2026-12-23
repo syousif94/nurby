@@ -140,7 +140,7 @@ struct ProviderStack: View {
 }
 
 #if os(macOS) || targetEnvironment(macCatalyst)
-/// The Mac's updates, as one card: a tile that says how things stand at a glance, the version, when it
+/// The Mac's updates, as one card: a plain symbol for how things stand, the version, when it
 /// last looked, and the one thing to do next (`Updater`).
 struct UpdateCard: View {
     let app: String
@@ -162,22 +162,21 @@ struct UpdateCard: View {
 
     private var symbol: String {
         switch updater.state {
-        case .unavailable: "lock.fill"
-        case .checking: "arrow.triangle.2.circlepath"
-        case .downloading: "arrow.down"
-        case .ready: "arrow.up"
-        case .failed: "exclamationmark"
-        case .idle: updater.lastChecked == nil ? "clock" : "checkmark"
+        case .unavailable: "lock.circle"
+        case .checking: "arrow.triangle.2.circlepath.circle"
+        case .downloading: "arrow.down.circle"
+        case .ready: "arrow.up.circle"
+        case .failed: "exclamationmark.circle"
+        case .idle: updater.lastChecked == nil ? "clock" : "checkmark.circle"
         }
     }
 
-    private var colors: [Color] {
+    private var color: Color {
         switch mood {
-        case .current: updater.lastChecked == nil ? [.gray, .gray.opacity(0.7)] : [.green, .mint]
-        case .busy: [accent, accent.opacity(0.65)]
-        case .ready: [accent, .purple]
-        case .trouble: [.orange, .red]
-        case .off: [.gray, .gray.opacity(0.7)]
+        case .current: updater.lastChecked == nil ? .secondary : .green
+        case .busy, .ready: accent
+        case .trouble: .orange
+        case .off: .secondary
         }
     }
 
@@ -196,16 +195,9 @@ struct UpdateCard: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 14) {
                 Image(systemName: symbol)
-                    .font(.system(size: 21, weight: .bold))
-                    .foregroundStyle(.white)
-                    .contentTransition(.symbolEffect(.replace))
-                    .symbolEffect(.rotate, options: .repeat(.continuous), isActive: updater.state == .checking)
-                    .symbolEffect(.bounce, value: mood == .ready)
-                    .frame(width: 48, height: 48)
-                    .background(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing),
-                                in: .rect(cornerRadius: 13, style: .continuous))
-                    .shadow(color: colors[0].opacity(0.35), radius: 8, y: 3)
-                    .animation(.smooth, value: mood)
+                    .font(.system(size: 28))
+                    .foregroundStyle(color)
+                    .frame(width: 32)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title).font(.headline).contentTransition(.opacity)
