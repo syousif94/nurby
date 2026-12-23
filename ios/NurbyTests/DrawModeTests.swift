@@ -18,6 +18,13 @@ struct DrawModeTests {
         #expect(zip(s, s.dropFirst()).allSatisfy { $0.x < $1.x })
     }
 
+    @Test func uprightStrokes() throws {
+        let up = try #require(DrawController.upright([CGPoint(x: 50, y: 200), CGPoint(x: 53, y: 150), CGPoint(x: 51, y: 100)]))
+        #expect(up.low.y == 200 && up.high.y == 100)
+        #expect(DrawController.upright([CGPoint(x: 0, y: 100), CGPoint(x: 100, y: 0)]) == nil)   // slanted
+        #expect(DrawController.upright([CGPoint(x: 0, y: 10), CGPoint(x: 0, y: 0)]) == nil)      // a dot
+    }
+
     @Test func strokesStayOnTheModelWhenTheViewResizes() {
         let t = DrawCanvasView.fit(from: CGSize(width: 1000, height: 800), to: CGSize(width: 600, height: 400))
         #expect(CGPoint(x: 500, y: 400).applying(t) == CGPoint(x: 300, y: 200))   // the middle stays the middle

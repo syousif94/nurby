@@ -31,6 +31,13 @@ import SwiftUI
 
     func undo() { canvas.history.undo() }
 
+    /// The bottom and top of a stroke drawn (nearly) straight up or down the screen.
+    nonisolated static func upright(_ s: [CGPoint]) -> (low: CGPoint, high: CGPoint)? {
+        guard let low = s.max(by: { $0.y < $1.y }), let high = s.min(by: { $0.y < $1.y }), low.y - high.y > 20 else { return nil }
+        let xs = s.map(\.x)
+        return (xs.max()! - xs.min()!) < (low.y - high.y) * 0.15 ? (low, high) : nil
+    }
+
     /// Points along each stroke, in the view's coordinates: its ends and up to `count - 2` evenly between.
     nonisolated static func samples(_ drawing: PKDrawing, count: Int = 12) -> [[CGPoint]] {
         drawing.strokes.compactMap { s in
@@ -136,7 +143,7 @@ struct DrawBar: View {
                     .padding(.horizontal, 12).frame(height: 28)
                     .glassEffect(in: .capsule)
                     .fixedSize()
-                    .offset(y: -40 - hintLift)
+                    .offset(y: -48 - hintLift)
                     .allowsHitTesting(false)
             }
         }
@@ -167,7 +174,14 @@ extension ViewportHandle {
                 guard let r = c.ray(p), let h = DrawnPoint.onPlane(r, origin, normal) else { return nil }
                 return Self.text(h)
             }
-            if !points.isEmpty { out += "\nStroke \(i + 1): " + points.joined(separator: " ") }
+            guard !points.isEmpty else { continue }
+            out += "\nStroke \(i + 1): " + points.joined(separator: " ")
+            // Drawn straight up the screen in a slanted view, it more likely shows a height than a line lying flat.
+            if ground, let (low, high) = DrawController.upright(s), let foot = c.surface(at: low) ?? c.ray(low).flatMap({ DrawnPoint.onPlane($0, origin, normal) }),
+               let r = c.ray(high), simd_length(SIMD2(dir.x, dir.y)) > 0.2,
+               let top = DrawnPoint.onPlane(r, foot, simd_normalize(SIMD3(-dir.x, -dir.y, 0))) {
+                out += "; drawn upright, so it probably stands up instead, from \(Self.text(foot)) to \(Self.text(top)), \(String(format: "%.1f", top.z - foot.z)) mm tall"
+            }
         }
         if strokes.count > 30 { out += "\n(\(strokes.count - 30) more strokes, only in the picture)" }
         return out

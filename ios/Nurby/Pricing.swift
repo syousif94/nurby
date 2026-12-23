@@ -29,7 +29,7 @@ struct Price: Hashable {
         let prompt = u.input + u.cacheRead + u.cacheWrite
         var (inP, outP) = (input, output)
         if let long, prompt > long.threshold { (inP, outP) = (long.input, long.output) }
-        let scale = inP / input
+        let scale = input > 0 ? inP / input : 1   // a free model: 0 / 0 is NaN, which JSON can't save
         return (Double(u.input) * inP + Double(u.output) * outP
                 + Double(u.cacheRead) * cacheRead * scale + Double(u.cacheWrite) * cacheWrite * scale) / 1_000_000
     }

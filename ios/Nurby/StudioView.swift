@@ -40,6 +40,8 @@ struct StudioView: View {
     @State private var pen = DrawController()
     /// The layout when drawing began: the view isn't framed again under the strokes when it changes.
     @State private var drawLayout = 0
+    /// The side sidebar's scroll: down to the agent once a drawing is sent.
+    @State private var sidebarScroll = ScrollPosition(edge: .top)
     /// The pictures among `images` that came from draw mode, and where their strokes are in the model.
     @State private var drawings: [(image: UIImage, note: String)] = []
     /// Leaving a sketch that has changed (✕, back, a tap on the sidebar): save the changes,
@@ -584,6 +586,7 @@ struct StudioView: View {
                             agentPanel.frame(height: (h * sidePanelShare).rounded())
                         }
                     }
+                    .scrollPosition($sidebarScroll)
                     .scrollBounceBehavior(.basedOnSize)
                     .scrollIndicators(.hidden)
                     .scrollClipDisabled()   // keep the glass shadows
@@ -967,10 +970,14 @@ struct StudioView: View {
         endDrawing()
     }
 
+    private func showAgent() {
+        revealAgent()
+        withAnimation { showDock(2); if !docked && !split { sidebarScroll.scrollTo(edge: .bottom) } }
+    }
+
     private func noteDrawing() {
         attachDrawing()
-        revealAgent()
-        withAnimation { showDock(2) }
+        showAgent()
         composerFocused = true
     }
 
@@ -978,8 +985,7 @@ struct StudioView: View {
     /// can't go now (a turn is running, no key, or a model that can't see pictures).
     private func makeDrawing() {
         attachDrawing()
-        revealAgent()
-        withAnimation { showDock(2) }
+        showAgent()
         guard !images.isEmpty, agent.modelSeesImages,
               agent.send(draft, images: images, drawings: drawings.map(\.note), design: design) else { return }
         draft = ""
