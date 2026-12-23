@@ -5,6 +5,22 @@ import Testing
 /// AI Proxy's contract (aiproxy/docs/APP_INTEGRATION.md): connect URL, callback, `/key` status and errors.
 /// No network: nothing here calls the Live or Test servers.
 struct AIProxyTests {
+    /// OpenAI's models send a summary of their thinking, in `reasoning_details`, only when asked.
+    @MainActor @Test func reasoningSummaries() throws {
+        #expect(OpenRouter.asksForSummary("openai/gpt-6-astra") && OpenRouter.asksForSummary("~openai/gpt-astra-latest"))
+        #expect(!OpenRouter.asksForSummary("anthropic/claude-sonnet-5.5"))
+        var reply = OpenRouter.Reply(), thinking = ""
+        let chunks: [[String: Any]] = [
+            ["reasoning_details": [["type": "reasoning.summary", "summary": "Sizing "]]],
+            // A piece that comes both ways is shown once; an encrypted piece is nothing to show.
+            ["reasoning": "the part.", "reasoning_details": [["type": "reasoning.summary", "summary": "the part."]]],
+            ["reasoning_details": [["type": "reasoning.encrypted", "data": "abc"]]],
+            ["content": "Done."],
+        ]
+        for delta in chunks { try reply.feed(["choices": [["delta": delta]]], service: "OpenRouter") { thinking += $0 } }
+        #expect(thinking == "Sizing the part." && reply.text == "Done.")
+    }
+
     @Test func connectURL() throws {
         let url = AIProxy.connectURL(.test, state: "abc123")
         let c = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))

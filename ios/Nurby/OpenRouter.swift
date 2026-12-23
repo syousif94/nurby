@@ -83,8 +83,27 @@ enum OpenRouter {
         let (data, resp) = try await URLSession.shared.data(for: req)
         try check(resp, data)
         let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["data"] as? [String: Any]
-        if let limit = obj?["limit_remaining"] as? Double { return String(format: "Key works · $%.2f left", limit) }
-        return "Key works"
+        let left = await balance(key, ofKey: (obj?["limit_remaining"] as? NSNumber)?.doubleValue)
+        return left.map { String(format: "Key works · $%.2f left", $0) } ?? "Key works"
+    }
+
+    /// What is left to spend on a key, in dollars: the account's credits less what it has used (`credits`),
+    /// or, for a key with a limit of its own or one that can't read the account's credits, what is left of
+    /// that limit (`ofKey`, from `key`; looked up when not given). Nil when there is nothing to show.
+    static func balance(_ key: String, ofKey: Double? = nil) async -> Double? {
+        func get(_ path: String) async -> [String: Any]? {
+            var req = URLRequest(url: base.appending(path: path))
+            req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+            guard let (data, resp) = try? await URLSession.shared.data(for: req), (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+            return (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["data"] as? [String: Any]
+        }
+        func number(_ v: Any?) -> Double? { (v as? NSNumber)?.doubleValue }
+        var ofKey = ofKey
+        if ofKey == nil { ofKey = number(await get("key")?["limit_remaining"]) }
+        if let c = await get("credits"), let bought = number(c["total_credits"]), let used = number(c["total_usage"]) {
+            return min(bought - used, ofKey ?? .infinity)
+        }
+        return ofKey
     }
 
     /// One streamed chat completion. `messages` and `tools` are OpenAI-format JSON objects. `onThinking` gets
@@ -109,6 +128,8 @@ enum OpenRouter {
         // `usage.include` makes OpenRouter report what the call cost (in the last chunk).
         var body: [String: Any] = ["model": model, "messages": clean, "stream": true]
         if openAI { body["stream_options"] = ["include_usage": true] } else { body["usage"] = ["include": true] }
+        // OpenAI's models keep their reasoning to themselves and send a summary of it only when asked.
+        if !openAI, asksForSummary(model) { body["reasoning"] = ["summary": "auto"] }
         let offered = tools + (webSearch && !openAI ? [webSearchTool] : [])
         if !offered.isEmpty { body["tools"] = offered }
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
@@ -130,6 +151,11 @@ enum OpenRouter {
             return try await reattach(base: base, service: service, key: key, job: job, price: price, call: background, session: session, onThinking: onThinking)
         }
         return try reply.message(service: service, price: price)
+    }
+
+    /// An OpenAI model on OpenRouter ("openai/gpt-6-astra", or an alias such as "~openai/gpt-astra-latest").
+    static func asksForSummary(_ model: String) -> Bool {
+        (model.hasPrefix("~") ? String(model.dropFirst()) : model).hasPrefix("openai/")
     }
 
     /// The reply of an AI Proxy background request, read from `GET jobs/{id}/stream`: the same SSE from its
@@ -175,7 +201,15 @@ enum OpenRouter {
             }
             if let u = chunk["usage"] as? [String: Any] { usage = u }
             guard let delta = (chunk["choices"] as? [[String: Any]])?.first?["delta"] as? [String: Any] else { return }
-            if let r = delta["reasoning"] as? String, !r.isEmpty { onThinking(r) }
+            if let r = delta["reasoning"] as? String, !r.isEmpty {
+                onThinking(r)
+            } else {
+                // The same thinking in its detailed form, for a reply with no plain `reasoning`: a summary
+                // (OpenAI models) or the text itself. Encrypted pieces have neither.
+                for d in delta["reasoning_details"] as? [[String: Any]] ?? [] {
+                    if let r = (d["summary"] ?? d["text"]) as? String, !r.isEmpty { onThinking(r) }
+                }
+            }
             if let c = delta["content"] as? String { text += c }
             for a in delta["annotations"] as? [[String: Any]] ?? [] {
                 guard let c = a["url_citation"] as? [String: Any], let url = c["url"] as? String, !sources.contains(where: { $0.url == url }) else { continue }

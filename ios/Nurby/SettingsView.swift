@@ -182,6 +182,11 @@ struct ProviderSettingsSheet: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .task {
                 status = agent.hasKey(provider) ? "Key saved" : nil
+                // What is left on a saved OpenRouter key (a key typed meanwhile has its own answer).
+                if provider == .openRouter, let saved = agent.key(for: provider), !saved.isEmpty,
+                   let left = await OpenRouter.balance(saved), status == "Key saved" {
+                    status = String(format: "Key saved · $%.2f left", left)
+                }
                 if provider == .aiProxy { await agent.refreshProxyStatus() }
             }
             .sheet(isPresented: $managing, onDismiss: { Task { await agent.refreshProxyStatus() } }) {

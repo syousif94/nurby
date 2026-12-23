@@ -175,7 +175,9 @@ as a user turn after the tool results (both providers' chat formats take tool re
 arguments and result (`Entry.arguments` / `result`, pretty JSON, saved with the chat). Both providers stream (`SSE.events`):
 the Claude API asks for `thinking: {type: "adaptive", display: "summarized"}` where the Models API lists adaptive thinking
 (`ModelInfo.supportsAdaptiveThinking`) and rebuilds the content blocks (signatures included) from the deltas; OpenRouter shows
-`delta.reasoning` when a model sends it. Each model call's thinking is one `.thinking` entry, `live` while it streams, shown as a
+`delta.reasoning` when a model sends it (else `delta.reasoning_details` summaries or text); OpenAI models (`openai/…`) only
+send a summary when asked, so their requests carry `reasoning: {summary: "auto"}` (`OpenRouter.asksForSummary`). OpenRouter's settings
+sheet shows what is left on the saved key (`OpenRouter.balance`: the account's credits less use, else the key's own limit). Each model call's thinking is one `.thinking` entry, `live` while it streams, shown as a
 "Thinking…" row with its last four lines that taps open to the whole text. Primitives (box, cylinder, sphere, cone,
 torus; `FeatureKind.primitives`) are timeline features like any other: the drawer lists them, tapping opens their panel (sizes as
 `dN` inputs, operation, placement point `corner` / `base` / `center` via `timeline.edit`), and "Add shape" in the bar makes a new one
