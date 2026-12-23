@@ -38,6 +38,9 @@ struct StudioView: View {
     /// Leaving a sketch that has changed (✕, back, a tap on the sidebar): save the changes,
     /// discard them or stay. `afterLeaving` runs once it is saved or discarded (e.g. go home).
     @State private var askLeaveSketch = false
+    /// When the open sketch opened: the second click of a double-click on its row lands on the sidebar's
+    /// sketch lock, which would close the sketch again straight away.
+    @State private var sketchOpened = Date.distantPast
     @State private var afterLeaving: (() -> Void)?
     @FocusState private var composerFocused: Bool
     /// Each stacked side panel is a fixed 80% of the sidebar's height (not resizable); together
@@ -310,7 +313,7 @@ struct StudioView: View {
         }
         .onChange(of: design.sketch.map { "\($0.id) \($0.name)" }) { _, key in
             sketcher.picked = []; sketcher.regionTaps = []; sketcher.chain = []; sketcher.drag = nil; sketcher.marker = nil; sketcher.anchor = nil
-            if key != nil { sketcher.tool = .select }
+            if key != nil { sketcher.tool = .select; sketchOpened = .now }
             if key != nil { sketcher.fit(design.sketch, in: visibleArea); closePanel() }
         }
         .onChange(of: design.selection.isEmpty) { _, empty in if empty { selectionExpanded = true } }
@@ -477,7 +480,12 @@ struct StudioView: View {
     /// The drawer's own back button: along the bottom and on the Mac (the iPad's side layout has `backButton`).
     private var drawerBack: (() -> Void)? { docked || split ? { leave() } : nil }
     /// While a sketch is open, a tap on the drawer (but undo / redo) asks to save or discard it.
-    private var sketchLock: (() -> Void)? { design.sketch != nil ? { leaveSketch() } : nil }
+    private var sketchLock: (() -> Void)? { design.sketch != nil ? { sidebarLeave() } : nil }
+    /// A tap on the sidebar while a sketch is open leaves the sketch, but not in the moment after it
+    /// opened: that is the rest of the double-click (or double-tap) on the row that opened it.
+    private func sidebarLeave() {
+        if Date.now.timeIntervalSince(sketchOpened) > 0.7 { leaveSketch() }
+    }
     private func undoPending() -> Bool { design.sketch != nil && sketcher.undoPending() }
 
     /// Back to the start page: its own glass button at the top left (side-sidebar layout only;
@@ -567,7 +575,7 @@ struct StudioView: View {
         content.overlay {
             if design.sketch != nil {
                 Color.clear.contentShape(.rect)
-                    .onTapGesture { leaveSketch() }
+                    .onTapGesture { sidebarLeave() }
                     .accessibilityAddTraits(.isButton)
                     .accessibilityLabel("Leave the sketch")
             }
