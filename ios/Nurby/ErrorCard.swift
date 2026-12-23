@@ -29,6 +29,9 @@ struct ErrorText: Equatable {
         "edit.undo": "Couldn't undo", "edit.redo": "Couldn't redo",
         "file.export": "Couldn't export the design", "file.new": "Couldn't make a new design", "file.save_as": "Couldn't save the design",
         "doc.open": "Couldn't open the design",
+        "sheet.flange": "Couldn't make that flange", "sheet.hem": "Couldn't make that hem", "sheet.unfold": "Couldn't unfold the part",
+        "sheet.refold": "Couldn't fold the part back", "sheet.manage_rules": "Couldn't change the sheet's rule",
+        "sheet.export_dxf": "Couldn't export the flat pattern", "sheet.export_bend_table": "Couldn't export the bend table",
     ]
 
     private static func fallback(_ command: String) -> String {

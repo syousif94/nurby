@@ -269,5 +269,15 @@ Errors (`ErrorCard.swift`): one card everywhere: icon, a plain title, why, and a
 into that (titles by command id, command names and status codes dropped). `DesignModel.error` floats above the tools (`ErrorToast`, also on the start page) until dismissed, something
 works or 10 s pass, with "Fix with agent" for modelling commands (`errorCommand`); feature panels, Settings and the chat show the card inline. Chat errors carry an
 `Entry.action` (sign in, account, settings, try again = `AgentSession.retry`, continue after the step limit); things to set up are blue, failures red.
+Sheet metal (SolidCraft's `sheet.*`; `FeatureKind.sheetMetal`, raw values = its feature types `BaseFlange` / `EdgeFlange` / `Hem`): the bar's "Sheet metal" tool opens a
+chooser (`OperationsBar.sheetChooser`): Base flange, Edge flange, Hem, Unfold / Refold (`DesignModel.unfolded`, run directly) and Flat pattern; all but the first need a sheet
+(`DesignModel.hasSheetMetal`). `FeaturePanel.sheetForm`: a base flange takes a sketch (whole), "Thicken to the other side" (`flip`) and the sheet's rule values (thickness, bend radius,
+K-factor: `DesignModel.sheetRule` from `sheet.rules`, written with `sheet.manage_rules` before the flange, so a changed rule is its own undo step; editing a base flange edits its rule
+the same way and every bend rebuilds); an edge flange takes height, angle, where the bend starts (`position`), where the height is measured from (`height_from`), `flip` and edges; a hem
+length, `flip` and edges. Edges are held as points like a fillet's (`roundsEdges`); both preview live and show the engine's error in a card. Edits: sizes are `dN` inputs, the rest
+`timeline.edit` (`flip`, `position`, `height_from`, `edges`). `FlatPatternPanel` (in the editor, `StudioView.flatPattern`) draws `sheet.flat_pattern` (outline, cut-outs, bend lines blue up /
+orange down), lists the blank size, rule and bends, and shares the DXF (`sheet.export_dxf`, also in the design menu) or the bend table CSV from Exports. The agent is told to read
+SolidCraft's `solidcraft-sheetmetal` skill before sheet metal work. Not in the touch UI yet (agent only): contour / path flanges, fold, convert, perforate, flange segments, several rules.
+Test: `cargo test -p nurby-core sheet_metal`.
 Not yet: arcs in the touch sketcher,
 voice input, a Metal/wgpu viewport, the 60 fps / 50-feature gate on an iPad.

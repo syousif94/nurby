@@ -64,6 +64,11 @@ struct DrawerView: View {
                     Button("Export STEP…", systemImage: "square.and.arrow.up") { export("step") }
                     Button("Export STL…", systemImage: "square.and.arrow.up") { export("stl") }
                     Button("Export 3MF…", systemImage: "square.and.arrow.up") { export("3mf") }
+                    if design.hasSheetMetal {
+                        Button("Export flat pattern (DXF)…", systemImage: "square.dashed") {
+                            Task { if let url = await design.exportFlatPattern() { shareURL = url } }
+                        }
+                    }
                 } label: {
                     VStack(alignment: .leading, spacing: 1) {
                         HStack(spacing: 4) {
@@ -211,7 +216,7 @@ struct DrawerView: View {
                             .foregroundStyle(f.failed ? Theme.conflict : origin ? Theme.selected : .secondary)
                         Text(f.name).font(.subheadline.weight(origin ? .semibold : .medium)).lineLimit(1)
                         Spacer()
-                        Text(f.kind).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        Text(Self.label(for: f.kind)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                     .padding(.horizontal, 8)
                     .frame(height: 34)
@@ -235,7 +240,7 @@ struct DrawerView: View {
                         if f.isSketch {
                             Button("Edit sketch", systemImage: "square.and.pencil") { Task { await design.editSketch(f.name) } }
                         } else if Self.editable(f) != nil {
-                            Button("Edit \(f.kind.lowercased())…", systemImage: "slider.horizontal.3") { editFeature(f) }
+                            Button("Edit \(Self.label(for: f.kind).lowercased())…", systemImage: "slider.horizontal.3") { editFeature(f) }
                         }
                         if f.position + 1 != design.marker {
                             Button("Roll back to here", systemImage: "backward.end") { Task { await design.rollTo(f.position + 1) } }
@@ -402,8 +407,23 @@ struct DrawerView: View {
         Task { if let url = await design.export(as: ext) { shareURL = url } }
     }
 
+    /// A feature type as words: "BaseFlange" → "Base flange".
+    static func label(for kind: String) -> String {
+        var out = ""
+        for (i, c) in kind.enumerated() {
+            if c.isUppercase, i > 0, let last = out.last, last.isLowercase { out += " " + c.lowercased() } else { out.append(c) }
+        }
+        return out
+    }
+
     static func symbol(for kind: String) -> String {
         let k = kind.lowercased()
+        if k.hasPrefix("baseflange") { return "rectangle" }
+        if k.contains("flange") { return "arrow.turn.right.up" }
+        if k.hasPrefix("hem") { return "arrow.uturn.left" }
+        if k.hasPrefix("unfold") { return "rectangle.expand.vertical" }
+        if k.hasPrefix("refold") { return "rectangle.compress.vertical" }
+        if k.hasPrefix("fold") || k.contains("sheetmetal") || k.hasPrefix("perforate") { return "rectangle.on.rectangle.angled" }
         if k.contains("sketch") { return "square.and.pencil" }
         if k.contains("extrude") { return "cube" }
         if k.contains("revolve") { return "arrow.triangle.2.circlepath" }

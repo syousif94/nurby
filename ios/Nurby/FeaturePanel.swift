@@ -16,6 +16,9 @@ import simd
 /// typed (`DesignModel.preview`, from a checkpoint taken when the panel opened). Cancel goes back
 /// to the checkpoint; Apply goes back and applies once, so it is one undo step.
 /// - Shell: the selected faces (the open sides), listed the same way.
+/// - Sheet metal (`sheetForm`): a base flange turns a sketch into a sheet whose thickness, bend radius
+///   and K-factor are its rule's (`sheet.manage_rules`, changed here with it); an edge flange and a hem
+///   take edges like a fillet does, with their height / angle / position, or length.
 /// - Extrude profiles: the sketch's regions show on its plane in the view (`DesignModel.regionPick`);
 ///   tapping one there or in the list picks it (`solid.extrude {profiles: [index], exact_regions}`),
 ///   so overlapping shapes can be extruded piece by piece. None picked: the sketch's default.
@@ -54,6 +57,21 @@ struct FeaturePanel: View {
     @State private var originalPlace: [String]?
     /// A finger is moving the shape: the view follows it; the model is rebuilt when it lets go.
     @State private var draggingShape = false
+    /// Sheet metal: bend the other way (or, a base flange, thicken to the other side), where an edge
+    /// flange's bend starts and where its height is measured from; and as they were stored.
+    @State private var sheet = SheetOptions()
+    @State private var originalSheet = SheetOptions()
+    /// The sheet's rule as the panel shows it, and as it is in the design.
+    @State private var rule: DesignModel.SheetRule?
+    @State private var originalRule: DesignModel.SheetRule?
+
+    struct SheetOptions: Equatable {
+        var flip = false
+        var position = "inside"
+        var heightFrom = "outer"
+        static let positions = ["inside", "outside", "middle", "material_outside", "tangent"]
+        static let heights = ["outer", "inner", "tangent"]
+    }
 
     private var isEdit: Bool { editing != nil }
 
@@ -62,7 +80,7 @@ struct FeaturePanel: View {
             VStack(alignment: .leading, spacing: 12) {
                 title
                 if (isEdit || roundsEdges) && !kind.isPrimitive && !design.affected.isEmpty {
-                    Label("Faces this \(kind.rawValue.lowercased()) makes are tinted blue.", systemImage: "circle.fill")
+                    Label("Faces this \(kind.title.lowercased()) makes are tinted blue.", systemImage: "circle.fill")
                         .font(.footnote).foregroundStyle(.secondary)
                         .labelStyle(TintedDotLabel())
                 }
@@ -77,11 +95,13 @@ struct FeaturePanel: View {
                     extrudeForm
                 } else if kind.isPrimitive {
                     primitiveForm
+                } else if kind.isSheet {
+                    sheetForm
                 } else {
                     simpleForm
                 }
 
-                if kind != .extrude {
+                if kind != .extrude && !kind.isSheet {
                     // Values that don't build turn their fields red (see `invalid`); only a
                     // feature that couldn't be read says so.
                     if isEdit && definition == nil, let failure { ErrorCard(text: .init(title: "Couldn't open this step", detail: ErrorText.clean(failure))) }
@@ -105,6 +125,8 @@ struct FeaturePanel: View {
             takeEdges(old: old, new: new)
         }
         .onChange(of: ext) { schedulePreview(); selectSlotFaces() }
+        .onChange(of: sheet) { schedulePreview() }
+        .onChange(of: rule) { schedulePreview() }
         .onChange(of: design.regionPick?.chosen) { _, chosen in
             if kind == .extrude, let chosen, chosen != ext.profiles { ext.profiles = chosen }
         }
@@ -154,7 +176,7 @@ struct FeaturePanel: View {
             Image(systemName: DrawerView.symbol(for: kind.rawValue))
                 .font(.title3.weight(.semibold)).frame(width: 28)
             // The step's name, in a field like the others (tap to rename).
-            TextField(kind.rawValue, text: $name)
+            TextField(kind.title, text: $name)
                 .font(.title3.weight(.semibold))
                 .textInputAutocapitalization(.sentences).autocorrectionDisabled()
                 .submitLabel(.done)
@@ -235,8 +257,97 @@ struct FeaturePanel: View {
                 Text(faces == 0 ? "Tap the face(s) to remove (the open side)." : "Walls go inward. Tap more faces, or ✕ to remove one.")
                     .font(.footnote).foregroundStyle(faces == 0 ? Theme.conflict : .secondary)
             }
-        case .extrude, .box, .cylinder, .sphere, .cone, .torus:
+        case .extrude, .box, .cylinder, .sphere, .cone, .torus, .baseFlange, .edgeFlange, .hem:
             EmptyView()
+        }
+    }
+
+    // MARK: Sheet metal
+
+    /// A new flange's or hem's sizes, as `sheet.flange` / `sheet.hem` take them.
+    private var newSheetInputs: [DesignModel.Definition.Input] {
+        switch kind {
+        case .edgeFlange: [.init(param: "height", label: "Height", expression: "20 mm", unit: "mm"),
+                           .init(param: "angle", label: "Angle", expression: "90 deg", unit: "deg")]
+        case .hem: [.init(param: "length", label: "Length", expression: "8 mm", unit: "mm")]
+        default: []
+        }
+    }
+    private var sheetInputs: [DesignModel.Definition.Input] { definition?.inputs ?? newSheetInputs }
+
+    @ViewBuilder private var sheetForm: some View {
+        if kind == .baseFlange {
+            if !isEdit {
+                if sketchNames.isEmpty {
+                    Text("Draw the sheet's outline in a sketch first (a closed shape), then make it a base flange.")
+                        .font(.footnote).foregroundStyle(Theme.conflict)
+                } else if sketchNames.count > 1 {
+                    menu("Sketch", Binding(get: { ext.sketch ?? sketchNames.last ?? "" }, set: { ext.sketch = $0 }), sketchNames, \.self)
+                }
+            }
+            if rule != nil {
+                section("Sheet")
+                field("Thickness", text: ruleBinding(\.thickness), invalid: invalid)
+                field("Bend radius", text: ruleBinding(\.bendRadius), placeholder: "mm, or Thickness", invalid: invalid)
+                field("K-factor", text: ruleBinding(\.kFactor), placeholder: "0 to 1", invalid: invalid)
+                Text("These are the sheet's rule (\(rule?.name ?? "")): every bend of this sheet uses them. Ask the shop that bends it for the K-factor.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            Toggle("Thicken to the other side", isOn: $sheet.flip).font(.subheadline)
+        } else {
+            ForEach(sheetInputs) { input in
+                field(input.label, text: Binding(get: { values[input.param] ?? "" }, set: { values[input.param] = $0 }),
+                      placeholder: input.unit == "deg" ? "deg" : "mm or expression", invalid: invalid)
+            }
+            if kind == .edgeFlange {
+                menu("Bend starts", $sheet.position, SheetOptions.positions, \.positionLabel)
+                menu("Height from", $sheet.heightFrom, SheetOptions.heights, \.heightLabel)
+            }
+            Toggle("Bend the other way", isOn: $sheet.flip).font(.subheadline)
+            section("Edges")
+            VStack(spacing: 4) {
+                ForEach(Array(edgePoints.enumerated()), id: \.offset) { i, p in
+                    StoredEdgeRow(point: p) {
+                        edgePoints.remove(at: i)
+                        schedulePreview(now: true)
+                    }
+                }
+            }
+            .animation(.easeOut(duration: 0.15), value: edgePoints.count)
+            Text(!design.hasSheetMetal && !isEdit ? "This needs a sheet: make a base flange from a sketch first."
+                 : edgePoints.isEmpty ? "Tap the sheet's edges to \(kind == .hem ? "hem" : "bend up") in the viewport."
+                 : "Tap more edges to add them, or ✕ to remove one.")
+                .font(.footnote).foregroundStyle(edgePoints.isEmpty ? Theme.conflict : .secondary)
+        }
+    }
+
+    private func ruleBinding(_ key: WritableKeyPath<DesignModel.SheetRule, String>) -> Binding<String> {
+        Binding(get: { rule?[keyPath: key] ?? "" }, set: { rule?[keyPath: key] = $0 })
+    }
+
+    /// `sheet.manage_rules` for the rule's values, if the panel changed them.
+    private var ruleChange: [(String, [String: Any])] {
+        guard kind == .baseFlange, let rule, let originalRule, rule != originalRule else { return [] }
+        let k = rule.kFactor.trimmingCharacters(in: .whitespaces)
+        return [("sheet.manage_rules", ["name": rule.name, "thickness": rule.thickness, "bend_radius": rule.bendRadius,
+                                        "k_factor": Double(k).map { $0 as Any } ?? k])]
+    }
+
+    /// The commands that make a new base flange, edge flange or hem from the panel's values.
+    private var sheetCommands: [(String, [String: Any])] {
+        let edges = edgePoints.map { [$0.x, $0.y, $0.z] }
+        func v(_ k: String) -> String { values[k] ?? "" }
+        switch kind {
+        case .baseFlange:
+            var p: [String: Any] = ["type": "base", "flip": sheet.flip]
+            if let s = ext.sketch { p["sketch"] = s }
+            return ruleChange + [("sheet.flange", p)]
+        case .edgeFlange:
+            return [("sheet.flange", ["type": "edge", "edges": edges, "height": v("height"), "angle": v("angle"),
+                                      "position": sheet.position, "height_from": sheet.heightFrom, "flip": sheet.flip])]
+        case .hem:
+            return [("sheet.hem", ["edges": edges, "length": v("length"), "flip": sheet.flip])]
+        default: return []
         }
     }
 
@@ -569,13 +680,13 @@ struct FeaturePanel: View {
         return false
     }
 
-    /// Fillet or chamfer: works on edges the panel lists.
-    private var roundsEdges: Bool { kind == .fillet || kind == .chamfer }
+    /// Fillet, chamfer, edge flange or hem: works on edges the panel lists.
+    private var roundsEdges: Bool { kind == .fillet || kind == .chamfer || kind == .edgeFlange || kind == .hem }
 
     private var fieldLabel: String {
         switch kind {
         case .extrude: "Distance"; case .revolve: "Angle"; case .fillet: "Radius"; case .chamfer: "Distance"; case .shell: "Thickness"
-        case .box, .cylinder, .sphere, .cone, .torus: "Size"
+        case .box, .cylinder, .sphere, .cone, .torus, .baseFlange, .edgeFlange, .hem: "Size"
         }
     }
     private var faces: Int { design.selection.filter { $0.kind == .face }.count }
@@ -586,13 +697,18 @@ struct FeaturePanel: View {
             return (!isEdit || definition != nil) && primitiveInputs.allSatisfy { !Options.blank(values[$0.param] ?? "") }
                 && place.allSatisfy { !Options.blank($0) }
         }
+        if kind == .baseFlange {
+            let filled = rule.map { ![$0.thickness, $0.bendRadius, $0.kFactor].contains(where: Options.blank) } ?? true
+            return (isEdit ? definition != nil : ext.sketch != nil) && filled
+        }
+        if kind.isSheet { return (!isEdit || definition != nil) && sheetInputs.allSatisfy { !Options.blank(values[$0.param] ?? "") } }
         if isEdit { return definition != nil && values.values.allSatisfy { !Options.blank($0) } }
         return !Options.blank(value)
     }
 
     private var needsPick: Bool {
         switch kind {
-        case .fillet, .chamfer: edgePoints.isEmpty
+        case .fillet, .chamfer, .edgeFlange, .hem: edgePoints.isEmpty
         case .shell: !isEdit && faces == 0
         default: false
         }
@@ -602,6 +718,10 @@ struct FeaturePanel: View {
 
     private func load() async {
         name = editing?.name ?? ""
+        if kind == .baseFlange, editing == nil {
+            rule = await design.sheetRule()
+            originalRule = rule
+        }
         guard let editing else {
             switch kind {
             case .extrude: break
@@ -609,6 +729,8 @@ struct FeaturePanel: View {
             case .fillet: value = "2"
             case .chamfer: value = "1"
             case .shell: value = "2"
+            case .baseFlange: ext.sketch = sketchNames.last
+            case .edgeFlange, .hem: for i in newSheetInputs { values[i.param] = i.expression }
             case .box, .cylinder, .sphere, .cone, .torus:
                 for i in newInputs { values[i.param] = i.expression }
                 operation = .new
@@ -653,6 +775,16 @@ struct FeaturePanel: View {
             params = p
         }
         edgePoints = d.edges
+        if kind.isSheet {
+            sheet = SheetOptions(flip: d.raw["flip"] as? Bool ?? false, position: (d.raw["position"] as? String ?? "inside").lowercased(),
+                                 heightFrom: (d.raw["height_from"] as? String ?? "outer").lowercased())
+            if sheet.position == "bend_outside" { sheet.position = "outside" }
+            originalSheet = sheet
+            if kind == .baseFlange {
+                rule = await design.sheetRule(named: d.raw["rule"] as? String)
+                originalRule = rule
+            }
+        }
         if kind.isPrimitive {
             let stored = (d.raw[placeKey] as? [Any] ?? []).map { v -> String in
                 if let n = v as? NSNumber { return Self.coordinate(n.doubleValue) }
@@ -732,8 +864,16 @@ struct FeaturePanel: View {
         }
         if let editing, let definition {
             let (inputs, set) = editChanges(definition)
-            if inputs.isEmpty && set.isEmpty { return nil }
-            return { await design.applyEdit(editing, inputs: inputs, set: set) }
+            let rules = ruleChange
+            if inputs.isEmpty && set.isEmpty && rules.isEmpty { return nil }
+            return {
+                if let e = await design.applyEdit(editing, inputs: inputs, set: set) { return e }
+                return await design.previewCommands(rules)
+            }
+        }
+        if kind.isSheet {
+            let commands = sheetCommands
+            return { await design.previewCommands(commands) }
         }
         var o = ext
         o.operation = operation
@@ -765,7 +905,14 @@ struct FeaturePanel: View {
         var set: [String: Any] = [:]
         if kind == .revolve || kind.isPrimitive, operation.stored != definition.operation { set["operation"] = operation.stored }
         if kind.isPrimitive, let originalPlace, place != originalPlace { set[placeKey] = placeArg }
-        if kind == .fillet || kind == .chamfer {
+        if kind.isSheet {
+            if sheet.flip != originalSheet.flip { set["flip"] = sheet.flip }
+            if kind == .edgeFlange {
+                if sheet.position != originalSheet.position { set["position"] = sheet.position }
+                if sheet.heightFrom != originalSheet.heightFrom { set["height_from"] = sheet.heightFrom }
+            }
+        }
+        if roundsEdges {
             let pts = edgePoints
             if Set(pts.map { [$0.x, $0.y, $0.z] }) != Set(definition.edges.map { [$0.x, $0.y, $0.z] }) {
                 set["edges"] = pts.map { [$0.x, $0.y, $0.z] }
@@ -788,6 +935,7 @@ struct FeaturePanel: View {
         let round = roundCommand
         let primitive = (kind.command, primitiveParams)
         let edit = editing.flatMap { f in definition.map { (f, editChanges($0)) } }
+        let (sheetCommands, ruleChange) = (sheetCommands, ruleChange)
         var o = ext
         o.operation = operation
         let (kind, value, axis, operation, design, newName, baseIDs) = (kind, value, axis, operation, design, newName, baseIDs)
@@ -797,6 +945,7 @@ struct FeaturePanel: View {
                 var ok = true
                 if let e = edit {
                     if !(e.1.inputs.isEmpty && e.1.set.isEmpty) { ok = await design.edit(e.0, inputs: e.1.inputs, set: e.1.set) }
+                    if ok && !ruleChange.isEmpty { ok = await design.run(ruleChange) }
                 } else {
                     switch kind {
                     case .extrude: ok = await design.extrude(o)
@@ -804,6 +953,7 @@ struct FeaturePanel: View {
                     case .fillet, .chamfer: ok = await design.run(round.0, round.1)
                     case .shell: ok = await design.shell(thickness: value)
                     case .box, .cylinder, .sphere, .cone, .torus: ok = await design.run(primitive.0, primitive.1)
+                    case .baseFlange, .edgeFlange, .hem: ok = await design.run(sheetCommands)
                     }
                 }
                 // Then the new name, on the edited step or the one just made.
@@ -1019,5 +1169,19 @@ struct ExpressionValue: View {
     static func format(_ v: Double) -> String {
         let r = (v * 100).rounded() / 100
         return r == r.rounded() ? String(Int(r)) : String(r)
+    }
+}
+
+private extension String {
+    /// An edge flange's `position` in words (where the bend starts, relative to the picked edge).
+    var positionLabel: String {
+        switch self {
+        case "inside": "Inside the edge"; case "outside": "Bend outside"; case "middle": "Half-way"
+        case "material_outside": "Material outside"; default: "Tangent to the edge"
+        }
+    }
+    /// An edge flange's `height_from` in words.
+    var heightLabel: String {
+        switch self { case "outer": "Outer corner"; case "inner": "Inner corner"; default: "Tangent to the bend" }
     }
 }

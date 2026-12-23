@@ -516,3 +516,94 @@ mod modelling {
         assert_eq!(names, ["A", "C", "Extrude1", "B"]);
     }
 }
+
+#[cfg(test)]
+mod sheet_metal {
+    //! Sheet metal as the UI drives it: rules, base / edge flange, hem, flat pattern, DXF.
+    use super::*;
+
+    fn ok(s: &Studio, c: &str, p: Value) -> Value {
+        serde_json::from_str(&s.execute(c.into(), p.to_string()).unwrap_or_else(|e| panic!("{c}: {e}"))).unwrap()
+    }
+
+    fn bbox(s: &Studio) -> ([f32; 3], [f32; 3]) {
+        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for b in s.meshes().unwrap() {
+            for (i, v) in b.positions.iter().enumerate() {
+                lo[i % 3] = lo[i % 3].min(*v);
+                hi[i % 3] = hi[i % 3].max(*v);
+            }
+        }
+        (lo, hi)
+    }
+
+    #[test]
+    fn flanges_rules_and_the_flat_pattern() {
+        let dir = std::env::temp_dir().join("nurby-core-sheet");
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = Studio::new(dir.to_string_lossy().into()).unwrap();
+        assert!(s.execute("sheet.flat_pattern".into(), "{}".into()).is_err(), "no sheet yet");
+
+        // The base flange panel: the active rule's values, changed with the flange.
+        let rules = ok(&s, "sheet.rules", json!({}));
+        let active = rules["active"].as_str().unwrap().to_string();
+        assert!(rules["rules"][0]["rule"]["thickness"].is_string() && rules["rules"][0]["rule"]["k_factor"].is_string(), "{rules}");
+        ok(&s, "sketch.create", json!({"plane": "XY", "name": "Base"}));
+        ok(&s, "sketch.rectangle.two_point", json!({"p0": [0, 0], "p1": [200, 100]}));
+        ok(&s, "sketch.finish", json!({}));
+        ok(&s, "sheet.manage_rules", json!({"name": active, "thickness": "2 mm", "bend_radius": "1 mm", "k_factor": 0.5}));
+        ok(&s, "sheet.flange", json!({"type": "base", "sketch": "Base", "flip": false}));
+        assert!((bbox(&s).1[2] - 2.0).abs() < 1e-4);
+
+        // An edge flange and a hem on edges picked as points; the drawer's types and the panels' inputs.
+        ok(&s, "sheet.flange", json!({"type": "edge", "edges": [[100, 0, 2]], "height": "20 mm", "angle": "90 deg",
+                                      "position": "inside", "height_from": "outer", "flip": false}));
+        ok(&s, "sheet.hem", json!({"edges": [[100, 100, 2]], "length": "8 mm", "flip": false}));
+        let doc: Value = serde_json::from_str(&s.inspect_json().unwrap()).unwrap();
+        let types: Vec<&str> = doc["timeline"].as_array().unwrap().iter().filter_map(|f| f["type"].as_str()).collect();
+        assert_eq!(types, ["Sketch", "BaseFlangeFeature", "EdgeFlangeFeature", "HemFeature"]);
+        let flange = ok(&s, "timeline.inspect", json!({"feature": "EdgeFlange1"}));
+        let labels: Vec<&str> = flange["inputs"].as_array().unwrap().iter().filter_map(|i| i["label"].as_str()).collect();
+        assert_eq!(labels, ["Height", "Angle"], "{flange}");
+        assert_eq!(flange["definition"]["edges"], json!([[100.0, 0.0, 2.0]]));
+        assert_eq!(ok(&s, "timeline.inspect", json!({"feature": "Hem1"}))["inputs"][0]["label"], "Length");
+        assert!((bbox(&s).1[2] - 20.0).abs() < 1e-3);
+
+        // Edits the panels make: the other way, where the bend starts, other edges, the rule's thickness.
+        ok(&s, "timeline.edit", json!({"feature": "EdgeFlange1", "set": {"flip": true, "position": "outside", "height_from": "inner"}}));
+        let d = ok(&s, "timeline.inspect", json!({"feature": "EdgeFlange1"}))["definition"].clone();
+        assert_eq!((d["flip"].as_bool(), d["position"].as_str(), d["height_from"].as_str()), (Some(true), Some("outside"), Some("inner")), "{d}");
+        assert!(bbox(&s).0[2] < -15.0, "it bends down now");
+        ok(&s, "timeline.edit", json!({"feature": "BaseFlange1", "set": {"flip": true}}));
+        assert_eq!(ok(&s, "timeline.inspect", json!({"feature": "BaseFlange1"}))["definition"]["flip"], true);
+        // A rule change rebuilds the sheet, and a panel's preview checkpoint takes it back.
+        let cp = ok(&s, "edit.checkpoint", json!({}))["checkpoint"].clone();
+        ok(&s, "sheet.manage_rules", json!({"name": active, "thickness": "3 mm", "bend_radius": "1 mm", "k_factor": 0.5}));
+        assert_eq!(ok(&s, "sheet.flat_pattern", json!({}))["thickness"], 3.0);
+        ok(&s, "edit.restore_checkpoint", json!({"checkpoint": cp}));
+
+        // The flat pattern panel and its exports.
+        let flat = ok(&s, "sheet.flat_pattern", json!({}));
+        assert_eq!(flat["thickness"], 2.0);
+        assert_eq!(flat["bends"].as_array().unwrap().len(), 2, "{flat}");
+        assert!(flat["outline"][0].as_array().unwrap().len() >= 4 && flat["flat_size_mm"][0] == 200.0, "{flat}");
+        assert!(flat["bends"][0]["start"].is_array() && flat["bends"][0]["direction"].is_string());
+        let dxf = dir.join("flat.dxf");
+        let _ = std::fs::remove_file(&dxf);
+        ok(&s, "sheet.export_dxf", json!({"path": dxf.to_string_lossy()}));
+        assert!(std::fs::read_to_string(&dxf).unwrap().contains("BEND"));
+        let csv = dir.join("bends.csv");
+        let _ = std::fs::remove_file(&csv);
+        ok(&s, "sheet.export_bend_table", json!({"format": "csv", "path": csv.to_string_lossy()}));
+        assert!(std::fs::metadata(&csv).unwrap().len() > 20);
+
+        // Unfold and refold are timeline steps the bar toggles between.
+        ok(&s, "sheet.unfold", json!({}));
+        let (lo, hi) = bbox(&s);
+        assert!(hi[2] - lo[2] < 2.01, "flat: {lo:?} {hi:?}");
+        ok(&s, "sheet.refold", json!({}));
+        let doc: Value = serde_json::from_str(&s.inspect_json().unwrap()).unwrap();
+        let last: Vec<&str> = doc["timeline"].as_array().unwrap().iter().rev().take(2).filter_map(|f| f["type"].as_str()).collect();
+        assert_eq!(last, ["RefoldFeature", "UnfoldFeature"]);
+    }
+}

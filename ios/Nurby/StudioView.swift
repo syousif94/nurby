@@ -31,6 +31,8 @@ struct StudioView: View {
     @State private var draft = ""
     @State private var sketcher = SketchController()
     @State private var panel: FeatureKind?
+    /// The sheet's flat pattern is open in the editor (`FlatPatternPanel`).
+    @State private var flatPattern = false
     @State private var editingFeature: DesignModel.Feature?
     @State private var images: [UIImage] = []
     @State private var viewport = ViewportHandle()
@@ -451,7 +453,7 @@ struct StudioView: View {
                     cancel: endDrawing, note: noteDrawing, make: makeDrawing)
         } else {
             // A resize that starts on a tool doesn't run it when the finger lifts.
-            OperationsBar(design: design, blocked: toolsAxis == .vertical, feature: { open($0, editing: nil) }, draw: startDrawing) { askAgent($0) }
+            OperationsBar(design: design, blocked: toolsAxis == .vertical, feature: { open($0, editing: nil) }, draw: startDrawing, flatPattern: openFlatPattern) { askAgent($0) }
             // Never squeezed out by the selection beside it.
             .frame(minWidth: 140)
             .layoutPriority(1)
@@ -628,6 +630,9 @@ struct StudioView: View {
             if let panel, design.sketch == nil {
                 FeaturePanel(kind: panel, design: design, editing: editingFeature, close: closePanel)
                     .id("\(panel.rawValue) \(editingFeature?.id ?? "new")")
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+            } else if flatPattern, design.sketch == nil {
+                FlatPatternPanel(design: design) { withAnimation(.spring(duration: 0.3)) { flatPattern = false } }
                     .transition(.move(edge: .trailing).combined(with: .opacity))
             } else {
                 DrawerView(design: design, tab: $drawerTab, hide: hide,
@@ -897,7 +902,12 @@ struct StudioView: View {
 
     private func open(_ kind: FeatureKind, editing f: DesignModel.Feature?) {
         reveal()
-        withAnimation(.spring(duration: 0.3)) { editingFeature = f; panel = kind; showDock(1) }
+        withAnimation(.spring(duration: 0.3)) { editingFeature = f; panel = kind; flatPattern = false; showDock(1) }
+    }
+
+    private func openFlatPattern() {
+        reveal()
+        withAnimation(.spring(duration: 0.3)) { panel = nil; editingFeature = nil; flatPattern = true; showDock(1) }
     }
 
     private func closePanel() {

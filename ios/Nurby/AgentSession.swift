@@ -1067,6 +1067,10 @@ final class AgentSession {
         another design. Files can only be read and written under the app's Documents folder: \
         \(DesignModel.filesDir.path) (designs in Designs/, exports in Exports/, imported files in Imports/).
 
+        Sheet metal (a part bent from one sheet: brackets, enclosures, flanges, hems, a flat pattern or DXF \
+        for cutting) is built with the `sheet.*` commands, not extrudes: call \
+        `skill_reference {"skill":"solidcraft-sheetmetal"}` first and follow it.
+
         SolidCraft's own instructions for agents:
 
         \(instructions)

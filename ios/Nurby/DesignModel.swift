@@ -592,6 +592,88 @@ final class DesignModel {
         return await run("solid.shell", ["faces": faces, "thickness": thickness])
     }
 
+    // MARK: Sheet metal
+
+    /// A sheet metal rule's values the panels edit (expressions, as `sheet.rules` stores them).
+    struct SheetRule: Equatable { var name: String; var thickness: String; var bendRadius: String; var kFactor: String }
+
+    /// A sheet's flat pattern, from `sheet.flat_pattern` (flat mm).
+    struct FlatPattern {
+        struct Bend: Identifiable { let id: Int; let angle: Double; let up: Bool; let radius: Double; let length: Double; let start: SIMD2<Double>; let end: SIMD2<Double> }
+        let size: SIMD3<Double>
+        let rule: String
+        let kFactor: Double
+        let outline: [[SIMD2<Double>]]
+        let cutouts: [[SIMD2<Double>]]
+        let bends: [Bend]
+    }
+
+    private static let sheetTypes = ["BaseFlange", "EdgeFlange", "Hem", "PathFlange", "Fold", "ConvertToSheetMetal", "ConvertBodyToSheetMetal"]
+    /// The built part of the timeline holds sheet metal: flanges, hems, unfolding and the flat pattern apply.
+    var hasSheetMetal: Bool {
+        features.contains { f in !f.rolledBack && !f.failed && Self.sheetTypes.contains { f.kind == $0 } }
+    }
+    /// The sheet is unfolded now (its last unfold wasn't folded back).
+    var unfolded: Bool {
+        features.last { !$0.rolledBack && ($0.kind == "Unfold" || $0.kind == "Refold") }?.kind == "Unfold"
+    }
+
+    /// The rule with that name, or the active one.
+    func sheetRule(named name: String? = nil) async -> SheetRule? {
+        guard let r = await query("sheet.rules") else { return nil }
+        let want = name ?? r["active"] as? String
+        let rules = (r["rules"] as? [[String: Any]] ?? []).compactMap { $0["rule"] as? [String: Any] }
+        guard let rule = rules.first(where: { $0["name"] as? String == want }) ?? rules.first, let n = rule["name"] as? String else { return nil }
+        func s(_ k: String) -> String { rule[k] as? String ?? (rule[k] as? NSNumber)?.stringValue ?? "" }
+        return SheetRule(name: n, thickness: s("thickness"), bendRadius: s("bend_radius"), kFactor: s("k_factor"))
+    }
+
+    func flatPattern() async -> FlatPattern? {
+        guard let r = await query("sheet.flat_pattern") else { return nil }
+        func pt(_ a: Any?) -> SIMD2<Double>? { (a as? [Double]).flatMap { $0.count >= 2 ? SIMD2($0[0], $0[1]) : nil } }
+        func loops(_ a: Any?) -> [[SIMD2<Double>]] { (a as? [[Any]] ?? []).map { $0.compactMap(pt) }.filter { $0.count >= 2 } }
+        let size = r["flat_size_mm"] as? [Double] ?? []
+        let bends = (r["bends"] as? [[String: Any]] ?? []).enumerated().compactMap { i, b -> FlatPattern.Bend? in
+            guard let s = pt(b["start"]), let e = pt(b["end"]) else { return nil }
+            return .init(id: b["bend"] as? Int ?? i + 1, angle: b["angle_deg"] as? Double ?? 0, up: (b["direction"] as? String ?? "up") == "up",
+                         radius: b["radius"] as? Double ?? 0, length: b["length"] as? Double ?? 0, start: s, end: e)
+        }
+        return FlatPattern(size: size.count == 3 ? SIMD3(size[0], size[1], size[2]) : .zero, rule: r["rule"] as? String ?? "",
+                           kFactor: r["k_factor"] as? Double ?? 0, outline: loops(r["outline"]), cutouts: loops(r["cutouts"]), bends: bends)
+    }
+
+    /// The flat pattern as a DXF (outline, cuts and bend lines on their own layers) in Documents/Exports.
+    func exportFlatPattern() async -> URL? {
+        let url = Self.exportsDir.appending(path: "\(name) flat.dxf")
+        try? FileManager.default.removeItem(at: url)
+        return await run("sheet.export_dxf", ["path": url.path]) ? url : nil
+    }
+
+    /// The bend table (one row per bend: angle, direction, radius, allowance, where it is in the flat) as CSV.
+    func exportBendTable() async -> URL? {
+        let url = Self.exportsDir.appending(path: "\(name) bends.csv")
+        try? FileManager.default.removeItem(at: url)
+        return await run("sheet.export_bend_table", ["format": "csv", "path": url.path]) ? url : nil
+    }
+
+    /// Several engine commands, one after another, stopping at the first that fails; one refresh.
+    func run(_ commands: [(String, [String: Any])]) async -> Bool {
+        var failure: String?
+        for (c, p) in commands {
+            failure = await execute(c, p)
+            if failure != nil { error = failure; errorCommand = c; break }
+        }
+        if failure == nil { error = nil }
+        await refresh()
+        return failure == nil
+    }
+
+    /// The same for a preview: no refresh; returns the error.
+    func previewCommands(_ commands: [(String, [String: Any])]) async -> String? {
+        for (c, p) in commands { if let e = await execute(c, p) { return e } }
+        return nil
+    }
+
     // MARK: Editing features
 
     func definition(of f: Feature) async -> Definition? {
