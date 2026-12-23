@@ -157,7 +157,7 @@ struct DrawingView: View {
                 }
                 section("Measurements", action: doc.measures.count > 1 ? ("Clear", { doc.measures = [] }) : nil) {
                     if doc.measures.isEmpty {
-                        Text("Choose Distance and pick two points, or Angle and pick two lines. Red crosses mark the ends, middles, centres and crossings a point catches; tap one on a selected curve to measure from it.")
+                        Text("Choose Distance and pick two points, or Angle and pick two lines. Red crosses mark the ends, middles and centres nearby; a point catches crossings too. Tap a cross on a selected curve to measure from it.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     ForEach(doc.measures) { m in
