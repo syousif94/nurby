@@ -283,6 +283,13 @@ final class AgentSession {
         }
     }
 
+    /// Gives a provider a model when it has none (Settings, once its key is saved or it is signed in).
+    func chooseDefaultModel(for p: Provider) async {
+        if p == provider { await loadModels(force: true); return }
+        guard model(for: p).isEmpty, let list = try? await listModels(for: p), let first = Self.defaultModel(list, p) else { return }
+        setModel(first, for: p)
+    }
+
     /// A strong default: Claude Opus 5.5 on the Claude API; on OpenRouter the newest Claude Sonnet,
     /// else Claude Opus, else the first listed.
     static func defaultModel(_ models: [ModelInfo], _ p: Provider) -> String? {

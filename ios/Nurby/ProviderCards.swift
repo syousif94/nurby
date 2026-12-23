@@ -9,7 +9,6 @@ struct ProviderCardInfo: Identifiable, Equatable {
     let id: String
     let title: String
     let tagline: String
-    let symbol: String
     let look: Look
 }
 
@@ -42,106 +41,43 @@ struct ProviderBackdrop: View {
     }
 }
 
-/// The providers as cards in a row that moves one card a swipe (or a click on a neighbour, or a dot).
-/// `browsing` is the card in the middle, whose settings show below; `active` is the provider the agent
-/// runs on, marked "In use" on its card and by the coloured dot. The other cards have a Use button.
-struct ProviderCarousel: View {
+/// The providers as cards down the page, each on its own moving backdrop. The one the agent runs on says
+/// "In use"; the others have a Use button. Every card names its model on a button that opens the model
+/// picker, and has a gear for its key or account.
+struct ProviderStack: View {
     let providers: [ProviderCardInfo]
-    @Binding var browsing: String
     let active: String
     var tint: (Color, Color) = (.blue, .indigo)
-    var accent: Color = .blue
+    /// The provider's model by name, or nil while it has none to show.
+    let model: (String) -> String?
+    /// What the model button says then ("Sign in", "Add a key", "Choose a model").
+    let prompt: (String) -> String
     let use: (String) -> Void
-    @State private var position: String?
+    let pickModel: (String) -> Void
+    let settings: (String) -> Void
 
-    private let peek: CGFloat = 26
-    private let gap: CGFloat = 10
     private let radius: CGFloat = 22
 
-    init(providers: [ProviderCardInfo], browsing: Binding<String>, active: String,
-         tint: (Color, Color) = (.blue, .indigo), accent: Color = .blue, use: @escaping (String) -> Void) {
-        self.providers = providers
-        _browsing = browsing
-        self.active = active
-        self.tint = tint
-        self.accent = accent
-        self.use = use
-        _position = State(initialValue: browsing.wrappedValue)
-    }
-
     var body: some View {
-        VStack(spacing: 10) {
-            ScrollView(.horizontal) {
-                HStack(spacing: gap) {
-                    ForEach(providers) { p in
-                        card(p)
-                            .containerRelativeFrame(.horizontal)
-                            .scrollTransition(.interactive, axis: .horizontal) { content, phase in
-                                content.scaleEffect(phase.isIdentity ? 1 : 0.94).opacity(phase.isIdentity ? 1 : 0.72)
-                            }
-                            .id(p.id)
-                    }
-                }
-                .scrollTargetLayout()
-            }
-            .contentMargins(.horizontal, peek, for: .scrollContent)
-            .scrollTargetBehavior(.viewAligned)
-            .scrollPosition(id: $position, anchor: .center)
-            .scrollIndicators(.hidden)
-            .frame(height: 164)
-
-            HStack(spacing: 7) {
-                ForEach(providers) { p in
-                    Button { show(p.id) } label: {
-                        Capsule()
-                            .fill(p.id == active ? AnyShapeStyle(accent) : AnyShapeStyle(Color.secondary.opacity(0.35)))
-                            .frame(width: p.id == browsing ? 22 : 8, height: 8)
-                            .frame(height: 20).contentShape(.rect)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(p.id == active ? "\(p.title), in use" : p.title)
-                }
-            }
-            .animation(.snappy, value: browsing)
-
-            Text(note)
-                .font(.footnote).foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, peek)
+        VStack(spacing: 12) {
+            ForEach(providers) { card($0) }
         }
-        .onChange(of: position) { _, p in if let p, p != browsing { browsing = p } }
-        .onChange(of: browsing) { _, b in if position != b { withAnimation(.snappy) { position = b } } }
-    }
-
-    private var note: String {
-        let name = { (id: String) in providers.first { $0.id == id }?.title ?? id }
-        return browsing == active ? "\(name(active)) runs the agent. Swipe to look at the others."
-                                  : "Looking at \(name(browsing)). \(name(active)) still runs the agent."
-    }
-
-    private func show(_ id: String) {
-        withAnimation(.snappy) { browsing = id; position = id }
     }
 
     private func card(_ p: ProviderCardInfo) -> some View {
         let on = p.id == active
-        return ZStack(alignment: .bottomLeading) {
+        return ZStack {
             ProviderBackdrop(look: p.look, tint: tint)
-            LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .center, endPoint: .bottom)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(p.title).font(.title2.weight(.bold))
-                Text(p.tagline).font(.subheadline).opacity(0.86).lineLimit(2)
+            LinearGradient(colors: [.black.opacity(0.28), .black.opacity(0.05), .black.opacity(0.5)], startPoint: .top, endPoint: .bottom)
+        }
+        .frame(height: 136)
+        .overlay(alignment: .topLeading) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(p.title).font(.title3.weight(.bold))
+                Text(p.tagline).font(.footnote).opacity(0.88).lineLimit(2)
             }
             .foregroundStyle(.white)
-            .padding(16)
-        }
-        .overlay(alignment: .topLeading) {
-            Image(systemName: p.symbol)
-                .font(.headline).foregroundStyle(.white)
-                .frame(width: 34, height: 34)
-                .background(.white.opacity(0.18), in: .rect(cornerRadius: 10, style: .continuous))
-                .padding(14)
-                .accessibilityHidden(true)
+            .padding(.leading, 16).padding(.top, 14).padding(.trailing, 104)
         }
         .overlay(alignment: .topTrailing) {
             Group {
@@ -151,7 +87,7 @@ struct ProviderCarousel: View {
                         .padding(.horizontal, 10).padding(.vertical, 6)
                         .background(.white, in: .capsule)
                 } else {
-                    Button { use(p.id); show(p.id) } label: {
+                    Button { use(p.id) } label: {
                         Text("Use").font(.footnote.weight(.semibold)).foregroundStyle(.white)
                             .padding(.horizontal, 14).padding(.vertical, 6)
                             .background(.white.opacity(0.22), in: .capsule)
@@ -162,16 +98,44 @@ struct ProviderCarousel: View {
                     .accessibilityLabel("Use \(p.title)")
                 }
             }
-            .padding(14)
+            .padding(12)
+        }
+        .overlay(alignment: .bottom) {
+            HStack(spacing: 8) {
+                Button { pickModel(p.id) } label: {
+                    HStack(spacing: 6) {
+                        Text(model(p.id) ?? prompt(p.id)).lineLimit(1).truncationMode(.middle)
+                        Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.bold)).opacity(0.8)
+                    }
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                    .padding(.horizontal, 12).frame(height: 34)
+                    .background(.black.opacity(0.28), in: .capsule)
+                    .overlay(Capsule().strokeBorder(.white.opacity(0.3)))
+                    .contentShape(.capsule)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(p.title) model")
+                .accessibilityValue(model(p.id) ?? prompt(p.id))
+                Spacer(minLength: 8)
+                Button { settings(p.id) } label: {
+                    Image(systemName: "gearshape.fill")
+                        .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                        .frame(width: 34, height: 34)
+                        .background(.black.opacity(0.28), in: .circle)
+                        .overlay(Circle().strokeBorder(.white.opacity(0.3)))
+                        .contentShape(.circle)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(p.title) settings")
+            }
+            .padding(12)
         }
         .clipShape(.rect(cornerRadius: radius, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: radius, style: .continuous)
                 .strokeBorder(.white.opacity(on ? 0.9 : 0.14), lineWidth: on ? 2 : 1)
         }
-        .contentShape(.rect(cornerRadius: radius, style: .continuous))
-        .onTapGesture { show(p.id) }
-        .accessibilityElement(children: .contain)
+        .animation(.snappy, value: on)
     }
 }
 

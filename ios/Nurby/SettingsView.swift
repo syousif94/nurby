@@ -1,12 +1,148 @@
 import AuthenticationServices
 import SwiftUI
 
-/// Where the agent runs (AI Proxy, OpenRouter or the Claude API), that provider's key (Keychain) or AI Proxy
-/// sign-in, and its model. A sheet on iPhone and iPad; on the Mac it fills its own window (`SettingsWindow`).
+/// Where the agent runs: the providers as cards down the page (`ProviderStack`), the one in use marked.
+/// A card's model button opens the model picker (`ModelPickerSheet`), its gear the key or Nurby AI
+/// account (`ProviderSettingsSheet`). A sheet on iPhone and iPad; on the Mac it fills its own window
+/// (`SettingsWindow`).
 struct SettingsView: View {
     @Bindable var agent: AgentSession
     /// In the Mac's Settings window: no Done button.
     var inWindow = false
+    @Environment(\.dismiss) private var dismiss
+    @State private var pickingModel: Provider?
+    @State private var configuring: Provider?
+
+    static let cards = [
+        ProviderCardInfo(id: Provider.aiProxy.rawValue, title: "Nurby AI", tagline: "Every model on one bill, no API keys", look: .house),
+        ProviderCardInfo(id: Provider.openRouter.rawValue, title: "OpenRouter", tagline: "Any tool-calling model, on your own key", look: .routes),
+        ProviderCardInfo(id: Provider.anthropic.rawValue, title: "Anthropic", tagline: "Claude, straight from Anthropic", look: .clay),
+        ProviderCardInfo(id: Provider.openAI.rawValue, title: "OpenAI", tagline: "GPT models, straight from OpenAI", look: .bloom),
+    ]
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    ProviderStack(providers: Self.cards, active: agent.provider.rawValue, tint: (Theme.accent, .indigo),
+                                  model: modelName, prompt: prompt,
+                                  use: { id in if let p = Provider(rawValue: id) { agent.provider = p } },
+                                  pickModel: { id in
+                                      guard let p = Provider(rawValue: id) else { return }
+                                      if agent.hasKey(p) { pickingModel = p } else { configuring = p }
+                                  },
+                                  settings: { id in configuring = Provider(rawValue: id) })
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                } header: {
+                    Text("Agent")
+                } footer: {
+                    Text("The agent runs on the one marked In use. Each keeps its own model and key.")
+                }
+                #if targetEnvironment(macCatalyst)
+                UpdateSection()
+                #endif
+            }
+            .navigationTitle("Settings")
+            .toolbar { if !inWindow { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } } }
+            // The model's name on the card in use comes from its list.
+            .task(id: "\(agent.provider.rawValue)|\(agent.hasKey)") { await agent.loadModels() }
+            .sheet(item: $pickingModel) { ModelPickerSheet(agent: agent, provider: $0) }
+            .sheet(item: $configuring) { ProviderSettingsSheet(agent: agent, provider: $0) }
+        }
+    }
+
+    private func modelName(_ id: String) -> String? {
+        guard let p = Provider(rawValue: id), agent.hasKey(p) else { return nil }
+        let model = agent.model(for: p)
+        if model.isEmpty { return nil }
+        if p == agent.provider { return agent.displayName(model) }
+        return model.split(separator: "/").last.map(String.init) ?? model
+    }
+
+    private func prompt(_ id: String) -> String {
+        guard let p = Provider(rawValue: id) else { return "" }
+        if !agent.hasKey(p) { return p == .aiProxy ? "Sign in" : "Add a key" }
+        return "Choose a model"
+    }
+}
+
+/// One provider's models, searchable, with prices; a tap picks one and closes.
+struct ModelPickerSheet: View {
+    @Bindable var agent: AgentSession
+    let provider: Provider
+    @Environment(\.dismiss) private var dismiss
+    @State private var search = ""
+    /// The models of a provider the agent isn't running on (its own list is `agent.models`).
+    @State private var explored: [ModelInfo] = []
+    @State private var exploredError: String?
+
+    private var models: [ModelInfo] { provider == agent.provider ? agent.models : explored }
+    private var modelError: String? { provider == agent.provider ? agent.modelError : exploredError }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    if models.isEmpty && modelError == nil {
+                        HStack { ProgressView(); Text("Loading models…").foregroundStyle(.secondary) }
+                    }
+                    if let e = modelError { Text(e).foregroundStyle(.red).font(.footnote) }
+                    ForEach(filtered) { m in
+                        Button { agent.setModel(m.id, for: provider); dismiss() } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(m.name).foregroundStyle(.primary)
+                                    Text(m.id).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                                    if let price = m.price { PriceTag(price: price).padding(.top, 1) }
+                                }
+                                Spacer(minLength: 8)
+                                if agent.model(for: provider) == m.id { Image(systemName: "checkmark").foregroundStyle(Theme.accent) }
+                            }
+                            .padding(.vertical, 2)
+                            .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } footer: {
+                    switch provider {
+                    case .openRouter: Text("Only models that can call tools are listed; the agent needs tools to build geometry. Prices are dollars per million input / output tokens, from OpenRouter.")
+                    case .aiProxy: Text("Only models that can call tools are listed; Claude models are the anthropic/… ones. Prices are dollars per million input / output tokens, from Nurby AI.")
+                    case .openAI: Text("OpenAI's list has no prices, so chats on these models show tokens, not dollars.")
+                    case .anthropic: Text("Prices are dollars per million input / output tokens, at Anthropic's list rates.")
+                    }
+                }
+            }
+            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search models")
+            .navigationTitle("\(provider.title) model")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .task { await load() }
+        }
+    }
+
+    private func load() async {
+        if provider == agent.provider { await agent.loadModels(); return }
+        do {
+            explored = try await agent.listModels(for: provider)
+        } catch {
+            exploredError = "Couldn't load models: \(error.localizedDescription)"
+        }
+    }
+
+    private var filtered: [ModelInfo] {
+        let q = search.trimmingCharacters(in: .whitespaces)
+        let chosen = agent.model(for: provider)
+        let list = q.isEmpty ? models : models.filter { $0.name.localizedCaseInsensitiveContains(q) || $0.id.localizedCaseInsensitiveContains(q) }
+        let sorted = list.filter { $0.id == chosen } + list.filter { $0.id != chosen }
+        return Array(sorted.prefix(200))
+    }
+}
+
+/// One provider's settings: its API key (Keychain), or for Nurby AI the sign-in and account.
+struct ProviderSettingsSheet: View {
+    @Bindable var agent: AgentSession
+    let provider: Provider
     @Environment(\.dismiss) private var dismiss
     @Environment(\.webAuthenticationSession) private var webAuth
     @State private var signingIn = false
@@ -15,127 +151,38 @@ struct SettingsView: View {
     @State private var key = ""
     @State private var status: String?
     @State private var checking = false
-    @State private var search = ""
-    /// The provider whose card is in the middle: its key and models show below. The agent runs on
-    /// `agent.provider`, which only the card's Use button changes.
-    @State private var browsing: String
-    /// The models of a provider being looked at that the agent isn't running on.
-    @State private var explored: [ModelInfo] = []
-    @State private var exploredError: String?
-
-    init(agent: AgentSession, inWindow: Bool = false) {
-        self.agent = agent
-        self.inWindow = inWindow
-        _browsing = State(initialValue: agent.provider.rawValue)
-    }
-
-    private var shown: Provider { Provider(rawValue: browsing) ?? agent.provider }
-    private var models: [ModelInfo] { shown == agent.provider ? agent.models : explored }
-    private var modelError: String? { shown == agent.provider ? agent.modelError : exploredError }
-
-    static let cards = [
-        ProviderCardInfo(id: Provider.aiProxy.rawValue, title: "Nurby AI", tagline: "Every model on one bill, no API keys", symbol: "sparkles", look: .house),
-        ProviderCardInfo(id: Provider.openRouter.rawValue, title: "OpenRouter", tagline: "Any tool-calling model, on your own key", symbol: "arrow.triangle.branch", look: .routes),
-        ProviderCardInfo(id: Provider.anthropic.rawValue, title: "Anthropic", tagline: "Claude, straight from Anthropic", symbol: "text.bubble.fill", look: .clay),
-        ProviderCardInfo(id: Provider.openAI.rawValue, title: "OpenAI", tagline: "GPT models, straight from OpenAI", symbol: "circle.hexagongrid.fill", look: .bloom),
-    ]
 
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    ProviderCarousel(providers: Self.cards, browsing: $browsing, active: agent.provider.rawValue,
-                                     tint: (Theme.accent, .indigo), accent: Theme.accent) { id in
-                        if let p = Provider(rawValue: id) { agent.provider = p }
-                    }
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
-                } header: {
-                    Text("Agent")
-                } footer: {
-                    switch shown {
-                    case .aiProxy: EmptyView()   // its section says it
-                    case .openRouter: Text("Your own OpenRouter key: any model that can call tools, billed to your OpenRouter account. It can search the web (about $0.007 a search, on the same bill).")
-                    case .anthropic: Text("Your own Anthropic key: Claude models, straight from Anthropic, billed to your Claude Console account.")
-                    case .openAI: Text("Your own OpenAI key: GPT models, straight from OpenAI, billed to your OpenAI account.")
-                    }
-                }
-
-                if shown == .aiProxy {
+                if provider == .aiProxy {
                     proxyAccount
                 } else {
-                Section {
-                    SecureField(shown.keyPlaceholder, text: $key)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        .onSubmit(save)
-                    HStack {
-                        Button("Save key", action: save).disabled(key.isEmpty || checking)
-                        Spacer()
-                        if checking { ProgressView() } else if let status { Text(status).font(.footnote).foregroundStyle(.secondary) }
-                    }
-                    if agent.hasKey(shown) {
-                        Button("Remove key", role: .destructive) { agent.setKey(nil, for: shown); key = ""; status = nil }
-                    }
-                } header: {
-                    Text(shown.keyName)
-                } footer: {
-                    Text("Stored in this device's Keychain and sent only to \(shown.host). Get one at [\(shown.keysLabel)](\(shown.keysURL.absoluteString)).")
-                }
-                }
-
-                Section {
-                    if shown == .aiProxy && !agent.hasKey(shown) {
-                        Text("Sign in to see the models Nurby AI offers.").foregroundStyle(.secondary).font(.footnote)
-                    } else if (shown == .anthropic || shown == .openAI) && !agent.hasKey(shown) {
-                        Text("Add a key to see the models it can use.").foregroundStyle(.secondary).font(.footnote)
-                    } else if models.isEmpty && modelError == nil {
-                        HStack { ProgressView(); Text("Loading models…").foregroundStyle(.secondary) }
-                    }
-                    if let e = modelError { Text(e).foregroundStyle(.red).font(.footnote) }
-                    ForEach(filtered) { m in
-                        Button { agent.setModel(m.id, for: shown) } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(m.name).foregroundStyle(.primary)
-                                    Text(m.id).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                                    if let price = m.price { PriceTag(price: price).padding(.top, 1) }
-                                }
-                                Spacer(minLength: 8)
-                                if agent.model(for: shown) == m.id { Image(systemName: "checkmark").foregroundStyle(Theme.accent) }
-                            }
-                            .padding(.vertical, 2)
-                            .contentShape(.rect)
+                    Section {
+                        SecureField(provider.keyPlaceholder, text: $key)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .onSubmit(save)
+                        HStack {
+                            Button("Save key", action: save).disabled(key.isEmpty || checking)
+                            Spacer()
+                            if checking { ProgressView() } else if let status { Text(status).font(.footnote).foregroundStyle(.secondary) }
                         }
-                        .buttonStyle(.plain)
-                    }
-                } header: {
-                    Text(agent.model(for: shown).isEmpty ? "Model" : "Model · \(agent.model(for: shown))")
-                } footer: {
-                    if shown == .openRouter {
-                        Text("Only models that can call tools are listed; the agent needs tools to build geometry. Prices are dollars per million input / output tokens, from OpenRouter.")
-                    } else if shown == .aiProxy {
-                        Text("Only models that can call tools are listed; Claude models are the anthropic/… ones. Prices are dollars per million input / output tokens, from Nurby AI.")
-                    } else if shown == .openAI {
-                        Text("OpenAI's list has no prices, so chats on these models show tokens, not dollars.")
-                    } else {
-                        Text("Prices are dollars per million input / output tokens, at Anthropic's list rates.")
+                        if agent.hasKey(provider) {
+                            Button("Remove key", role: .destructive) { agent.setKey(nil, for: provider); key = ""; status = nil }
+                        }
+                    } header: {
+                        Text(provider.keyName)
+                    } footer: {
+                        Text("Stored in this device's Keychain and sent only to \(provider.host). Get one at [\(provider.keysLabel)](\(provider.keysURL.absoluteString)).")
                     }
                 }
-                #if targetEnvironment(macCatalyst)
-                UpdateSection()
-                #endif
             }
-            .searchable(text: $search, prompt: "Search models")
-            .navigationTitle("Settings")
-            .toolbar { if !inWindow { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } } }
-            .task(id: browsing) {
-                key = ""
-                status = agent.hasKey(shown) ? "Key saved" : nil
-            }
-            // Again when the AI Proxy server or sign-in changes (they reset the model list).
-            .task(id: "\(browsing)|\(agent.provider.rawValue)|\(agent.proxyServer.rawValue)|\(agent.proxyAccount?.email ?? "-")|\(agent.hasKey(shown))") {
-                await loadShown()
-                if shown == .aiProxy { await agent.refreshProxyStatus() }
+            .navigationTitle(provider.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .task {
+                status = agent.hasKey(provider) ? "Key saved" : nil
+                if provider == .aiProxy { await agent.refreshProxyStatus() }
             }
             .sheet(isPresented: $managing, onDismiss: { Task { await agent.refreshProxyStatus() } }) {
                 if let key = agent.proxyAccount?.key { AIProxyManageView(server: agent.proxyServer, key: key) }
@@ -148,7 +195,6 @@ struct SettingsView: View {
     @ViewBuilder private var proxyAccount: some View {
         Section {
             HStack(spacing: 12) {
-                AIProxyMark()
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text("Nurby AI").font(.title3.weight(.semibold))
@@ -226,6 +272,7 @@ struct SettingsView: View {
                 let account = try AIProxy.parseCallback(url, state: state, server: server)
                 guard server == agent.proxyServer else { return }
                 agent.proxySignedIn(account)
+                await agent.chooseDefaultModel(for: .aiProxy)
             } catch let e as ASWebAuthenticationSessionError where e.code == .canceledLogin {
                 // Closed by the user: nothing to say.
             } catch {
@@ -234,68 +281,21 @@ struct SettingsView: View {
         }
     }
 
-    /// Loads the models of the provider being looked at: the agent's own list when it runs on that one.
-    private func loadShown(force: Bool = false) async {
-        let p = shown
-        if p == agent.provider { await agent.loadModels(force: force); return }
-        explored = []
-        exploredError = nil
-        guard p == .openRouter || agent.hasKey(p) else { return }
-        do {
-            let list = try await agent.listModels(for: p)
-            guard p == shown, p != agent.provider else { return }
-            explored = list
-            let chosen = agent.model(for: p)
-            if chosen.isEmpty || (!list.isEmpty && !list.contains(where: { $0.id == chosen })) {
-                agent.setModel(AgentSession.defaultModel(list, p) ?? "", for: p)
-            }
-        } catch {
-            if p == shown { exploredError = "Couldn't load models: \(error.localizedDescription)" }
-        }
-    }
-
-    private var filtered: [ModelInfo] {
-        let q = search.trimmingCharacters(in: .whitespaces)
-        let chosen = agent.model(for: shown)
-        let list = q.isEmpty ? models : models.filter { $0.name.localizedCaseInsensitiveContains(q) || $0.id.localizedCaseInsensitiveContains(q) }
-        let sorted = list.filter { $0.id == chosen } + list.filter { $0.id != chosen }
-        return Array(sorted.prefix(200))
-    }
-
     private func save() {
         let k = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !k.isEmpty else { return }
-        let provider = shown
         checking = true
         Task {
             do {
-                let result = provider == .anthropic ? try await Anthropic.checkKey(k) : provider == .openAI ? try await OpenRouter.checkOpenAIKey(k) : try await OpenRouter.checkKey(k)
-                guard provider == shown else { checking = false; return }
-                status = result
+                status = provider == .anthropic ? try await Anthropic.checkKey(k) : provider == .openAI ? try await OpenRouter.checkOpenAIKey(k) : try await OpenRouter.checkKey(k)
                 agent.setKey(k, for: provider)
                 key = ""
-                await loadShown(force: true)
+                await agent.chooseDefaultModel(for: provider)
             } catch {
                 status = error.localizedDescription
             }
             checking = false
         }
-    }
-}
-
-/// Nurby AI's mark: a sparkle on the accent, in a rounded tile.
-/// (These three views are in Traces' AIProxyViews too; keep the two in step.)
-struct AIProxyMark: View {
-    var size: CGFloat = 46
-
-    var body: some View {
-        Image(systemName: "sparkles")
-            .font(.system(size: size * 0.46, weight: .semibold))
-            .foregroundStyle(.white)
-            .frame(width: size, height: size)
-            .background(LinearGradient(colors: [Theme.accent, .indigo], startPoint: .topLeading, endPoint: .bottomTrailing),
-                        in: .rect(cornerRadius: size * 0.28, style: .continuous))
-            .accessibilityHidden(true)
     }
 }
 
