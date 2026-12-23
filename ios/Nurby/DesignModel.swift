@@ -398,7 +398,9 @@ final class DesignModel {
     /// Start a sketch on a standard plane (XY, XZ, YZ) or on a picked planar face.
     func beginSketch(plane: String) async { await run("sketch.create", ["plane": plane]) }
 
-    func beginSketch(on face: Pick) async {
+    /// False if the face can't hold a sketch (it is curved).
+    @discardableResult
+    func beginSketch(on face: Pick) async -> Bool {
         await run("sketch.create", ["plane": ["face": [Double(face.point.x), Double(face.point.y), Double(face.point.z)], "body": face.body, "index": Int(face.index)]])
     }
 

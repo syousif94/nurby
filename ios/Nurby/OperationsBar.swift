@@ -14,7 +14,7 @@ enum FeatureKind: String, Identifiable, CaseIterable {
 }
 
 /// Glass capsule of CAD operations, each an icon over its name. Draw starts draw mode; sketch, shapes and the common features run directly
-/// (a feature opens a small panel; sketch and shapes ask what first); the rest start a request to
+/// (a feature opens a small panel; a sketch starts on the selected face, or asks for a plane; shapes ask which); the rest start a request to
 /// the agent. It scrolls sideways when it doesn't fit.
 struct OperationsBar: View {
     enum Action { case draw, sketch, shape, feature(FeatureKind), agent(String) }
@@ -43,6 +43,8 @@ struct OperationsBar: View {
     /// The width all the tools take, unscrolled.
     @State private var contentWidth: CGFloat?
     @State private var choosingPlane = false
+    /// A sketch is being started on the selected face: another tap waits for it.
+    @State private var startingSketch = false
     @State private var choosingShape = false
 
     var body: some View {
@@ -72,8 +74,21 @@ struct OperationsBar: View {
         case .feature(let k): feature(k)
         case .agent(let prompt): agent(prompt)
         case .draw: draw()
-        case .sketch: choosingPlane = true
+        case .sketch: newSketch()
         case .shape: choosingShape = true
+        }
+    }
+
+    /// With one face selected the sketch starts on it straight away. With none or several, or if the face
+    /// can't hold a sketch (a curved one), the chooser asks where.
+    private func newSketch() {
+        let faces = design.selection.filter { $0.kind == .face }
+        guard faces.count == 1 else { choosingPlane = true; return }
+        guard !startingSketch else { return }
+        startingSketch = true
+        Task {
+            if await !design.beginSketch(on: faces[0]) { choosingPlane = true }
+            startingSketch = false
         }
     }
 

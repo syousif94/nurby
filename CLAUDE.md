@@ -142,7 +142,8 @@ Other sketches (`DesignModel.sketches`, built part of the timeline) are drawn on
 with Project they also show flattened onto the open sketch as dashed purple (`Sketch.references`) and a tap brings
 one in (`sketch.project {sketch, curve}`). The sketch bar's tools scroll (`ViewThatFits`) between the pinned ✕ and ✓ (Done for a line chain, Delete when something is picked, and Extrude are pinned too). A sketch opens on Select (first in the bar), and tapping the tool that's on goes back to Select (`SketchController.choose`). Both bars'
 controls are plain buttons with the name under the icon (`BarLabel` / `OpButtonStyle` in OperationsBar.swift; no popups); a drag up or down on a bar resizes the dock and blocks them (`blocked`). While a keyboard is up both bars hide and the canvas slides up (`StudioView.keyboardLift`).
-New sketch and Add shape are plain tools that open a chooser popover (`ChooserList`).
+New sketch and Add shape are plain tools that open a chooser popover (`ChooserList`); with exactly one face selected, New sketch
+starts on it without asking (the chooser opens if that fails, e.g. a curved face).
 Sketch hints and errors sit above the bar (measured offset), never over it, and the Project hint ignores touches.
 Snapping (`SketchController.snap`): existing points (ids) > line midpoints (`"mid:<line>"`, held there) > on a curve
 (`"on:<curve>:x,y"`, held on it) > lined up with another point's x/y (dotted orange guides) > grid; an orange marker and
