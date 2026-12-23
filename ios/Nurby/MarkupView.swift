@@ -92,15 +92,17 @@ struct MarkupView: View {
     }
 
     /// The frozen view with the strokes drawn over it, cropped to the uncovered area plus the strokes.
-    private func attach() {
+    private func attach() { done(Self.composite(base, canvas.drawing, crop: crop)) }
+
+    static func composite(_ base: UIImage, _ drawing: PKDrawing, crop: CGRect?) -> UIImage {
         let full = CGRect(origin: .zero, size: base.size)
         var keep = crop ?? full
-        let ink = canvas.drawing.bounds
+        let ink = drawing.bounds
         if !ink.isEmpty { keep = keep.union(ink.insetBy(dx: -40, dy: -40)) }
         keep = keep.intersection(full).integral
         if keep.isEmpty { keep = full }
-        let strokes = canvas.drawing.image(from: full, scale: base.scale)
-        done(Self.crop(composite: [base, strokes], size: base.size, scale: base.scale, to: keep))
+        let strokes = drawing.image(from: full, scale: base.scale)
+        return Self.crop(composite: [base, strokes], size: base.size, scale: base.scale, to: keep)
     }
 
     /// Draws the layers at full size and keeps only `rect` of them.

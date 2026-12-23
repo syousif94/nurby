@@ -10,6 +10,8 @@ struct AgentComposer: View {
     let design: DesignModel
     @Binding var draft: String
     @Binding var images: [UIImage]
+    /// What draw mode says about its pictures among `images`.
+    var drawings: [String] = []
     var focused: FocusState<Bool>.Binding
     var snapshot: () -> Void
     var markup: () -> Void
@@ -189,7 +191,7 @@ struct AgentComposer: View {
 
     private func send() {
         guard canSend, !agent.busy else { return }
-        guard agent.send(draft, images: images, design: design) else { didSend(); return }
+        guard agent.send(draft, images: images, drawings: drawings, design: design) else { didSend(); return }
         draft = ""
         images = []
         didSend()

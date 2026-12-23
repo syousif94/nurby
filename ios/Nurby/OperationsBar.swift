@@ -13,13 +13,14 @@ enum FeatureKind: String, Identifiable, CaseIterable {
     var symbol: String { DrawerView.symbol(for: rawValue) }
 }
 
-/// Glass capsule of CAD operations, each an icon over its name. Sketch, shapes and the common features run directly
+/// Glass capsule of CAD operations, each an icon over its name. Draw starts draw mode; sketch, shapes and the common features run directly
 /// (a feature opens a small panel; sketch and shapes ask what first); the rest start a request to
 /// the agent. It scrolls sideways when it doesn't fit.
 struct OperationsBar: View {
-    enum Action { case sketch, shape, feature(FeatureKind), agent(String) }
+    enum Action { case draw, sketch, shape, feature(FeatureKind), agent(String) }
     struct Op: Identifiable { let id: String; let symbol: String; let action: Action }
     static let ops: [Op] = [
+        .init(id: "Draw", symbol: "pencil.and.scribble", action: .draw),
         .init(id: "New sketch", symbol: "square.and.pencil", action: .sketch),
         .init(id: "Add shape", symbol: "cylinder", action: .shape),
         .init(id: "Extrude", symbol: "cube", action: .feature(.extrude)),
@@ -36,6 +37,8 @@ struct OperationsBar: View {
     /// The bar is being dragged up or down (the dock's resize): lifting the finger runs nothing.
     var blocked = false
     var feature: (FeatureKind) -> Void
+    /// Draw on the view for the agent (`DrawController`).
+    var draw: () -> Void
     var agent: (String) -> Void
     /// The width all the tools take, unscrolled.
     @State private var contentWidth: CGFloat?
@@ -68,6 +71,7 @@ struct OperationsBar: View {
         switch op.action {
         case .feature(let k): feature(k)
         case .agent(let prompt): agent(prompt)
+        case .draw: draw()
         case .sketch: choosingPlane = true
         case .shape: choosingShape = true
         }

@@ -259,6 +259,17 @@ struct ViewportView: UIViewRepresentable {
             return (SIMD3<Double>(near), SIMD3<Double>(far) - SIMD3<Double>(near))
         }
 
+        /// What the camera orbits, in model mm.
+        var modelTarget: SIMD3<Double> { root.map { SIMD3<Double>($0.simdConvertPosition(target, from: nil)) } ?? .zero }
+
+        /// The point of the part under a screen point, in model mm.
+        func surface(at p: CGPoint) -> SIMD3<Double>? {
+            guard let view, let root else { return nil }
+            let hits = view.hitTest(p, options: [.searchMode: SCNHitTestSearchMode.all.rawValue, .categoryBitMask: ViewportView.bodyCategory])
+            guard let hit = hits.first(where: { h in meshes.contains { $0.name == h.node.name } }) else { return nil }
+            return SIMD3<Double>(root.simdConvertPosition(hit.simdWorldCoordinates, from: nil))
+        }
+
         static func hit(_ ray: (SIMD3<Double>, SIMD3<Double>), plane o: SIMD3<Double>, _ n: SIMD3<Double>) -> SIMD3<Double>? {
             let denom = simd_dot(ray.1, n)
             guard abs(denom) > 1e-9 else { return nil }

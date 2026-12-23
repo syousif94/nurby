@@ -512,11 +512,20 @@ final class AgentSession {
         return line.count > 48 ? String(line.prefix(47)).trimmingCharacters(in: .whitespaces) + "…" : line
     }
 
+    /// What a message says about pictures from draw mode: they show what to make, and where.
+    static func drawingContext(_ drawings: [String]) -> String {
+        guard !drawings.isEmpty else { return "" }
+        return "\n\n[The orange strokes were drawn by the person over the viewport to show what they want made or changed. "
+            + "Read them as a rough hand sketch of the intended shape, not exact geometry: build it in the design with your tools, clean "
+            + "(straight lines straight, round things round), sized and placed to match the drawing and any existing part. Dimensions written in it win over the coordinates below.]"
+            + drawings.map { $0.isEmpty ? "" : "\n\n[\($0)]" }.joined()
+    }
+
     /// Sends a message; false if it couldn't be sent (busy, no key or no model), so the composer keeps it.
     @discardableResult
-    func send(_ text: String, images: [UIImage] = [], design: DesignModel) -> Bool {
+    func send(_ text: String, images: [UIImage] = [], drawings: [String] = [], design: DesignModel) -> Bool {
         var text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.isEmpty && !images.isEmpty { text = "Here is a picture." }
+        if text.isEmpty && !images.isEmpty { text = drawings.isEmpty ? "Here is a picture." : "Make what I drew." }
         guard !text.isEmpty, !busy else { return false }
         guard let key = apiKey, !key.isEmpty else {
             entries.append(provider == .aiProxy ? .init(kind: .error, text: "Sign in to Nurby AI in Settings first.", action: .signIn)
@@ -541,6 +550,7 @@ final class AgentSession {
         } else {
             content += "\n\n[\(images.count == 1 ? "An image is" : "\(images.count) images are") attached. A picture of the viewport, "
                 + "possibly with pen markup drawn on it, shows what the person is pointing at.]"
+                + Self.drawingContext(drawings)
             var parts: [[String: Any]] = [["type": "text", "text": content]]
             for img in images {
                 if let url = Self.dataURL(img) { parts.append(["type": "image_url", "image_url": ["url": url]]) }

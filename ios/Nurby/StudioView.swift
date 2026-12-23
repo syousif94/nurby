@@ -8,7 +8,7 @@ import UIKit
 /// editor and agent sit in a row along the bottom instead, under the tools: the gap between them
 /// drags to resize them (40–70% of the screen each, 80–95% on a small screen; the row scrolls when they don't fit), and
 /// their top edge drags to resize, or down to put them away; the tools above them drag the same
-/// way. What is selected shows beside the tools there (top left with the side sidebar). Pen markup freezes the view and draws on it.
+/// way. What is selected shows beside the tools there (top left with the side sidebar). Pen markup freezes the view and draws on it; draw mode (`DrawMode.swift`) draws on the live view.
 /// On the Mac (window wider than tall, `split`) the editor is on the left, from the top of the window down to the
 /// tools, which sit centred along the bottom; it hides, and its inner edge drags to set its width. The agent is a
 /// Chat button in the bottom right corner that grows into the chat (`HoverChat`).
@@ -35,6 +35,13 @@ struct StudioView: View {
     @State private var images: [UIImage] = []
     @State private var viewport = ViewportHandle()
     @State private var markupBase: UIImage?
+    /// Draw mode (`DrawMode.swift`): the orange pen is on, over the view.
+    @State private var drawing = false
+    @State private var pen = DrawController()
+    /// The layout when drawing began: the view isn't framed again under the strokes when it changes.
+    @State private var drawLayout = 0
+    /// The pictures among `images` that came from draw mode, and where their strokes are in the model.
+    @State private var drawings: [(image: UIImage, note: String)] = []
     /// Leaving a sketch that has changed (✕, back, a tap on the sidebar): save the changes,
     /// discard them or stay. `afterLeaving` runs once it is saved or discarded (e.g. go home).
     @State private var askLeaveSketch = false
@@ -186,7 +193,7 @@ struct StudioView: View {
             Theme.ground(scheme).ignoresSafeArea()
             ViewportView(meshes: design.meshes, revision: design.revision, selection: design.selection, affected: design.affected,
                          sketch: design.sketch, sketchCenter: sketcher.center, sketchPPM: sketcher.ppm,
-                         visibleWidth: viewShare, offscreen: split ? 0 : reserved, offscreenBottom: reservedBottom, layoutKey: docked ? 1 : split ? 2 : 0,
+                         visibleWidth: viewShare, offscreen: split ? 0 : reserved, offscreenBottom: reservedBottom, layoutKey: drawing ? drawLayout : viewLayout,
                          handle: viewport, onResize: { sketcher.size = $0 },
                          regions: design.sketch == nil ? design.regionPick : nil,
                          onRegion: { design.toggleRegion($0) }, sketches: design.sketches,
@@ -229,6 +236,16 @@ struct StudioView: View {
                 .offset(y: -keyboardLift)   // inside ignoresSafeArea, so the view keeps its full size
                 .animation(.easeOut(duration: 0.25), value: keyboardLift)
                 .ignoresSafeArea()
+            }
+
+            if drawing {
+                DrawCanvas(controller: pen)
+                    .padding(.leading, -reserved)
+                    .padding(.trailing, -reservedTrailing)
+                    .padding(.top, -reservedBottom)
+                    .offset(y: -keyboardLift)
+                    .animation(.easeOut(duration: 0.25), value: keyboardLift)
+                    .ignoresSafeArea()
             }
 
             // The tools, centred in the part of the screen the sidebar leaves (on the Mac, in the
@@ -316,6 +333,10 @@ struct StudioView: View {
             if key != nil { sketcher.tool = .select; sketchOpened = .now }
             if key != nil { sketcher.fit(design.sketch, in: visibleArea); closePanel() }
         }
+        .onChange(of: design.sketch == nil) { _, none in if !none { endDrawing() } }
+        // Typing to the agent with something drawn: it goes along with the message.
+        .onChange(of: composerFocused) { _, on in if on && drawing && pen.strokes > 0 { attachDrawing() } }
+        .onChange(of: images) { _, now in drawings.removeAll { d in !now.contains { $0 === d.image } } }
         .onChange(of: design.selection.isEmpty) { _, empty in if empty { selectionExpanded = true } }
         .onChange(of: design.originIDs) { _, ids in if !ids.isEmpty && panel == nil { drawerTab = .features } }
         .onChange(of: design.sketch, initial: true) { _, sk in sketcher.sketch = sk }
@@ -416,9 +437,12 @@ struct StudioView: View {
         if let sketch = design.sketch {
             SketchBar(design: design, sketch: sketch, controller: sketcher, blocked: toolsAxis == .vertical,
                       cancel: { leaveSketch() }, extrude: extrudeFromSketch, hintLift: chatLift)
+        } else if drawing {
+            DrawBar(controller: pen, blocked: toolsAxis == .vertical, hintLift: chatLift,
+                    cancel: endDrawing, note: noteDrawing, make: makeDrawing)
         } else {
             // A resize that starts on a tool doesn't run it when the finger lifts.
-            OperationsBar(design: design, blocked: toolsAxis == .vertical, feature: { open($0, editing: nil) }) { prompt in
+            OperationsBar(design: design, blocked: toolsAxis == .vertical, feature: { open($0, editing: nil) }, draw: startDrawing) { prompt in
                 draft = prompt
                 revealAgent()
                 withAnimation { showDock(2) }
@@ -518,7 +542,7 @@ struct StudioView: View {
                             .transition(.scale(scale: 0.92, anchor: .topLeading).combined(with: .opacity))
                     }
                     Spacer(minLength: 0)
-                    if design.sketch == nil && markupBase == nil {
+                    if design.sketch == nil && markupBase == nil && !drawing {
                         NavigationGizmo(handle: viewport).transition(.opacity)
                     }
                 }
@@ -535,7 +559,7 @@ struct StudioView: View {
     /// Along the bottom on a larger screen (a small one has its Selected panel), the selection shows beside the tools while something is picked and nothing
     /// else lists it (a sketch or a feature panel lists its own picks); at the side, top left.
     private var showSelectionPill: Bool {
-        docked && !dockSelected && design.sketch == nil && panel == nil && markupBase == nil && !design.selection.isEmpty
+        docked && !dockSelected && design.sketch == nil && panel == nil && markupBase == nil && !drawing && !design.selection.isEmpty
     }
 
     // MARK: Sidebar
@@ -895,7 +919,7 @@ struct StudioView: View {
     }
 
     private var composer: some View {
-        AgentComposer(agent: agent, design: design, draft: $draft, images: $images, focused: $composerFocused,
+        AgentComposer(agent: agent, design: design, draft: $draft, images: $images, drawings: drawings.map(\.note), focused: $composerFocused,
                       snapshot: {
                           if let img = shot() {
                               let keep = visibleArea.insetBy(dx: -20, dy: -20).intersection(CGRect(origin: .zero, size: img.size))
@@ -908,6 +932,58 @@ struct StudioView: View {
                           withAnimation(.easeOut(duration: 0.2)) { markupBase = img }
                       },
                       openSettings: settings)
+    }
+
+    // MARK: Draw mode
+
+    /// Where the panels are, for `ViewportView.layoutKey`.
+    private var viewLayout: Int { docked ? 1 : split ? 2 : 0 }
+
+    private func startDrawing() {
+        composerFocused = false
+        pen.reset()
+        drawLayout = viewLayout
+        withAnimation(.snappy(duration: 0.25)) { drawing = true }
+    }
+
+    private func endDrawing() {
+        guard drawing else { return }
+        withAnimation(.snappy(duration: 0.25)) { drawing = false }
+    }
+
+    /// Puts the view with the strokes in the message box, and leaves draw mode.
+    private func attachDrawing() {
+        guard drawing else { return }
+        let ink = pen.canvas.drawing
+        if !ink.strokes.isEmpty, let base = shot() {
+            var image = base
+            // Light, like the canvas: PencilKit shifts the ink's colour in dark mode.
+            UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
+                image = MarkupView.composite(base, ink, crop: visibleArea.insetBy(dx: -20, dy: -20))
+            }
+            images.append(image)
+            drawings.append((image, viewport.describe(DrawController.samples(ink))))
+        }
+        endDrawing()
+    }
+
+    private func noteDrawing() {
+        attachDrawing()
+        revealAgent()
+        withAnimation { showDock(2) }
+        composerFocused = true
+    }
+
+    /// Sends the drawing, with whatever is typed already. It waits in the message box instead when it
+    /// can't go now (a turn is running, no key, or a model that can't see pictures).
+    private func makeDrawing() {
+        attachDrawing()
+        revealAgent()
+        withAnimation { showDock(2) }
+        guard !images.isEmpty, agent.modelSeesImages,
+              agent.send(draft, images: images, drawings: drawings.map(\.note), design: design) else { return }
+        draft = ""
+        images = []
     }
 
     private func shot() -> UIImage? {
