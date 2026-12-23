@@ -14,9 +14,11 @@ Project notes (architecture, build, conventions, status) are in `CLAUDE.md`. Rea
 2. **Commit it** on the current branch, with a short message saying what changed
    (match the existing style: `Studio: …`, `Sketch: …`). Add a line to `CLAUDE.md`'s Status when
    the change is a feature or a behaviour worth knowing. Don't commit build output (`build/`,
-   `target/`, `ios/NurbyCore.xcframework`, the generated Xcode project). Don't push unless asked.
+   `target/`, `ios/NurbyCore.xcframework`, the generated Xcode project). Don't push, except
+   as part of the Mac release below.
 3. **Deploy it to SelfStore, if there is one.** SelfStore is the user's own app server on this Mac
    (see `../SelfStore/AGENTS.md` for its whole API). Skip this step, and say so, when it isn't running.
+4. **Release the Mac app**: signed, notarized and published as a new GitHub release. See below.
 
 ## Deploy to SelfStore
 
@@ -56,3 +58,23 @@ SelfStore app or `https://<this-mac>.<tailnet>.ts.net:8767`.
 `selfstore.yml` publishes `selfstore/Nurby.ipa` for other people's SelfStores that add this repo.
 Refresh that file only when asked (`PATCH /api/projects/nurby-nurby` with `{"exportToRepo": true}`
 copies each build there).
+
+## Release the Mac app
+
+The user wants every finished change released for the Mac, without being asked each time. This is standing permission to push
+`main` and publish the release:
+
+```bash
+scripts/release-mac.sh "What changed, in a line or two for users"
+```
+
+It has SelfStore build `Nurby-Mac`, sign it with Developer ID and notarize it, checks the result, publishes `Nurby.dmg` and
+`Nurby.zip` as a GitHub release, then commits and pushes `site/latest.json`, which the website and the app's updater read.
+
+- Release from `main` only. On another branch, finish and commit there, then ask the user about merging; release after the merge.
+- Other agents may be working in this checkout. If `git status` shows changes that aren't yours, don't commit, stash or
+  discard them, and don't release over them: say the release is waiting on them.
+- Skip it, and say so, when nothing in the Mac app changed (docs, website or iPhone-only work), when SelfStore isn't running,
+  or when the build or checks fail. Never publish an ad hoc or un-notarized build.
+- One release per finished task, not per commit. It takes several minutes: run it in the background and wait for it.
+- When it's done, give the user the version, build number and release link.

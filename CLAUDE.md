@@ -7,7 +7,7 @@ MIT OR Apache-2.0).
 - Design spec: https://claude.ai/artifact/MUyGvmUUCU3p2DkCwX2KCW
 - Mockups (Day + Nord): https://claude.ai/artifact/8jN5mDzxMKrgy5T3rjwmUR
 
-After each change: build, commit, and deploy to SelfStore if it is running here (see `AGENTS.md`).
+After each change: build, commit, deploy to SelfStore if it is running here, and release the Mac app (see `AGENTS.md`).
 
 ## Architecture (keep to this)
 - `vendor/solidcraft` — SolidCraft, vendored whole as a git submodule (github.com/tangency-labs/solidcraft).
