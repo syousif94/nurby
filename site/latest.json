@@ -1,12 +1,12 @@
 {
   "version": "1.0",
-  "build": "202612230429",
-  "tag": "v1.0-202612230429",
-  "date": "2026-12-23T04:38:09Z",
+  "build": "202612230646",
+  "tag": "v1.0-202612230646",
+  "date": "2026-12-23T07:01:25Z",
   "repo": "syousif94/nurby",
-  "dmg": "https://github.com/syousif94/nurby/releases/download/v1.0-202612230429/Nurby.dmg",
-  "zip": "https://github.com/syousif94/nurby/releases/download/v1.0-202612230429/Nurby.zip",
-  "dmgSize": 118620293,
+  "dmg": "https://github.com/syousif94/nurby/releases/download/v1.0-202612230646/Nurby.dmg",
+  "zip": "https://github.com/syousif94/nurby/releases/download/v1.0-202612230646/Nurby.zip",
+  "dmgSize": 118640402,
   "minimumSystemVersion": "26.0",
   "notarized": true
 }
