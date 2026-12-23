@@ -94,7 +94,17 @@ final class DesignModel {
     private(set) var affected: [Pick] = []
     /// True while the timeline is rolled back for editing a feature (not a sketch).
     var rolledBack: Bool { features.contains { $0.rolledBack } && sketch == nil }
-    var error: String?
+    /// The last thing that went wrong (`ErrorToast` shows it), cleared by the next thing that works.
+    var error: String? {
+        didSet {
+            errorCommand = nil
+            if error != nil { errorCount += 1 }
+        }
+    }
+    /// The engine command `error` came from, if it was one, and how many errors there have been
+    /// (the same one twice is shown again).
+    private(set) var errorCommand: String?
+    private(set) var errorCount = 0
     /// Off while building the seeded demo, so it isn't autosaved as an extra "Design".
     private var autosave = true
     var name: String { workspacePath.map { URL(filePath: $0).deletingPathExtension().lastPathComponent } ?? "New design" }
@@ -222,6 +232,7 @@ final class DesignModel {
     func run(_ command: String, _ params: [String: Any] = [:]) async -> Bool {
         let result = await execute(command, params)
         error = result
+        if result != nil { errorCommand = command }
         await refresh()
         return result == nil
     }
@@ -595,6 +606,7 @@ final class DesignModel {
     func edit(_ f: Feature, inputs: [String: String], set: [String: Any]) async -> Bool {
         let failure = await applyEdit(f, inputs: inputs, set: set)
         error = failure
+        if failure != nil { errorCommand = "timeline.edit" }
         await refresh()
         return failure == nil
     }

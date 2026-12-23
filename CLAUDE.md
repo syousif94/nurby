@@ -264,5 +264,9 @@ Draw mode (`DrawMode.swift`): Draw, first in the operations bar, puts an orange 
 message box, attaches it to add words first; it also waits there when it can't go (busy, no key or model, a model without vision). With the picture goes
 `ViewportHandle.describe`: model coordinates in mm along each stroke (on the part's surface, else on the ground, or on the plane facing the viewer from the side)
 and a height for strokes drawn straight up; `AgentSession.drawingContext` tells the agent to build it. Strokes follow the part when the view resizes (`DrawCanvasView.fit`).
+Errors (`ErrorCard.swift`): one card everywhere: icon, a plain title, why, and a button when there is something to do; never raw red text. `ErrorText` turns the engine's words
+into that (titles by command id, command names and status codes dropped). `DesignModel.error` floats above the tools (`ErrorToast`, also on the start page) until dismissed, something
+works or 10 s pass, with "Fix with agent" for modelling commands (`errorCommand`); feature panels, Settings and the chat show the card inline. Chat errors carry an
+`Entry.action` (sign in, account, settings, try again = `AgentSession.retry`, continue after the step limit); things to set up are blue, failures red.
 Not yet: arcs in the touch sketcher,
 voice input, a Metal/wgpu viewport, the 60 fps / 50-feature gate on an iPad.

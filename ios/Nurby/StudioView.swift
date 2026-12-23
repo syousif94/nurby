@@ -255,6 +255,13 @@ struct StudioView: View {
             HStack(spacing: 0) {
                 VStack {
                     Spacer()
+                    // A feature panel shows its own errors.
+                    if panel == nil {
+                        ErrorToast(design: design, ask: design.sketch == nil ? { askAgent($0) } : nil)
+                            .padding(.horizontal, margin)
+                            .padding(.bottom, docked ? 14 : 4)   // over the grip above the tools
+                            .offset(y: -chatLift)
+                    }
                     VStack(alignment: .trailing, spacing: 10) {
                         if narrow && sidebarAway && !split { sidebarButton }
                         HStack(alignment: .bottom, spacing: 10) {
@@ -444,12 +451,7 @@ struct StudioView: View {
                     cancel: endDrawing, note: noteDrawing, make: makeDrawing)
         } else {
             // A resize that starts on a tool doesn't run it when the finger lifts.
-            OperationsBar(design: design, blocked: toolsAxis == .vertical, feature: { open($0, editing: nil) }, draw: startDrawing) { prompt in
-                draft = prompt
-                revealAgent()
-                withAnimation { showDock(2) }
-                composerFocused = true
-            }
+            OperationsBar(design: design, blocked: toolsAxis == .vertical, feature: { open($0, editing: nil) }, draw: startDrawing) { askAgent($0) }
             // Never squeezed out by the selection beside it.
             .frame(minWidth: 140)
             .layoutPriority(1)
@@ -458,6 +460,13 @@ struct StudioView: View {
                     .transition(.move(edge: .trailing).combined(with: .opacity))
             }
         }
+    }
+
+    /// Puts a request in the agent's message box, ready to finish or send.
+    private func askAgent(_ prompt: String) {
+        draft = prompt
+        showAgent()
+        composerFocused = true
     }
 
     private var sidebarButton: some View {
@@ -892,6 +901,7 @@ struct StudioView: View {
     }
 
     private func closePanel() {
+        if panel != nil { design.error = nil }   // the panel showed it
         withAnimation(.spring(duration: 0.3)) { panel = nil; editingFeature = nil }
     }
 

@@ -145,13 +145,6 @@ struct DrawerView: View {
                 }
                 .padding(12)
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if let err = design.error {
-                    Text(err).font(.caption).foregroundStyle(Theme.conflict).lineLimit(4)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(12)
-                }
-            }
         }
         .coordinateSpace(.named("drawer"))
         .overlay {

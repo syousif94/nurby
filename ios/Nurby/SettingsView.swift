@@ -87,7 +87,7 @@ struct ModelPickerSheet: View {
                     if models.isEmpty && modelError == nil {
                         HStack { ProgressView(); Text("Loading models…").foregroundStyle(.secondary) }
                     }
-                    if let e = modelError { Text(e).foregroundStyle(.red).font(.footnote) }
+                    if let e = modelError { ErrorCard(text: ErrorText(e)).listRowInsets(EdgeInsets()) }
                     ForEach(filtered) { m in
                         Button { agent.setModel(m.id, for: provider); dismiss() } label: {
                             HStack {
@@ -221,7 +221,7 @@ struct ProviderSettingsSheet: View {
                             .font(.footnote).foregroundStyle(.orange)
                     }
                 } else if let e = agent.proxyStatusError {
-                    Text(e).font(.footnote).foregroundStyle(.red)
+                    ErrorCard(text: .init(title: "Couldn't check your account", detail: ErrorText.clean(e)))
                 } else {
                     HStack { ProgressView(); Text("Checking account…").foregroundStyle(.secondary) }
                 }
@@ -250,7 +250,7 @@ struct ProviderSettingsSheet: View {
                 }
                 .buttonStyle(.borderedProminent).controlSize(.large)
                 .disabled(signingIn)
-                if let signInError { Text(signInError).font(.footnote).foregroundStyle(.red) }
+                if let signInError { ErrorCard(text: .init(title: "Couldn't sign in", detail: ErrorText.clean(signInError))) }
             }
         } footer: {
             Text(agent.proxyAccount == nil

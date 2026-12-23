@@ -7,7 +7,14 @@ import UIKit
 @MainActor @Observable
 final class AgentSession {
     /// What an error row's button does: sign in again (AI Proxy 401) or open AI Proxy's Manage account (402, 429).
-    enum ErrorAction { case signIn, manageAccount }
+    enum ErrorAction { case signIn, manageAccount
+        /// Settings, for a key or a model.
+        case settings
+        /// Ask the model again, from where the chat stands.
+        case retry
+        /// Not a failure: the step limit. Goes on.
+        case carryOn
+    }
 
     struct Entry: Identifiable {
         enum Kind { case user, agent, thinking, tool(ok: Bool), error }
@@ -529,11 +536,11 @@ final class AgentSession {
         guard !text.isEmpty, !busy else { return false }
         guard let key = apiKey, !key.isEmpty else {
             entries.append(provider == .aiProxy ? .init(kind: .error, text: "Sign in to Nurby AI in Settings first.", action: .signIn)
-                                                : .init(kind: .error, text: "Add your \(provider.keyName) in Settings first."))
+                                                : .init(kind: .error, text: "Add your \(provider.keyName) in Settings first.", action: .settings))
             return false
         }
         guard !model.isEmpty else {
-            entries.append(.init(kind: .error, text: "Pick a model first."))
+            entries.append(.init(kind: .error, text: "Pick a model first.", action: .settings))
             return false
         }
         let picks = design.selection
@@ -569,6 +576,15 @@ final class AgentSession {
         let turn = Turn(provider: provider, key: key, account: provider == .aiProxy ? proxyAccount : nil, server: proxyServer, model: model)
         run(turn, design: design, title: Self.versionTitle(text))
         return true
+    }
+
+    /// Asks the model again after a failed call: the history still ends with what it hadn't answered.
+    func retry(design: DesignModel) {
+        guard !busy, let last = entries.last, case .error = last.kind, last.action == .retry, let key = apiKey, !key.isEmpty, !model.isEmpty,
+              let asked = entries.last(where: { if case .user = $0.kind { true } else { false } }) else { return }
+        entries.removeLast()
+        let turn = Turn(provider: provider, key: key, account: provider == .aiProxy ? proxyAccount : nil, server: proxyServer, model: model)
+        run(turn, design: design, title: Self.versionTitle(asked.text))
     }
 
     /// One turn's model: the provider, its key and model, and for AI Proxy the sign-in and server.
@@ -733,7 +749,7 @@ final class AgentSession {
                     if failure == .signedOut, proxyAccount?.key == key { proxySignOut() }
                     entries.append(.init(kind: .error, text: failure.localizedDescription, action: failure.action))
                 } else {
-                    entries.append(.init(kind: .error, text: error.localizedDescription))
+                    entries.append(.init(kind: .error, text: error.localizedDescription, action: .retry))
                 }
                 return
             }
@@ -825,7 +841,7 @@ final class AgentSession {
             }
             if changed { turnChanged = true; await design.refresh() }
         }
-        entries.append(.init(kind: .error, text: "Stopped after \(maxSteps) steps. Say “continue” to keep going."))
+        entries.append(.init(kind: .error, text: "Stopped after \(maxSteps) steps, to check in with you.", action: .carryOn))
     }
 
     // MARK: AI Proxy background requests

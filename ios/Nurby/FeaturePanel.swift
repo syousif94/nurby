@@ -84,14 +84,13 @@ struct FeaturePanel: View {
                 if kind != .extrude {
                     // Values that don't build turn their fields red (see `invalid`); only a
                     // feature that couldn't be read says so.
-                    if isEdit && definition == nil, let failure { Text(failure).font(.caption).foregroundStyle(Theme.conflict).lineLimit(4) }
+                    if isEdit && definition == nil, let failure { ErrorCard(text: .init(title: "Couldn't open this step", detail: ErrorText.clean(failure))) }
                 }
-                else if let failure { Text(failure).font(.caption).foregroundStyle(Theme.conflict).lineLimit(4) }
-                else if let e = design.previewError { Text(e).font(.caption).foregroundStyle(Theme.conflict).lineLimit(4) }
+                else if let failure { ErrorCard(text: .init(title: "This doesn't build", detail: ErrorText.clean(failure))) }
+                else if let e = design.previewError { ErrorCard(text: .init(title: "This doesn't build", detail: ErrorText.clean(e))) }
                 else if let editing, design.previewing, let f = design.features.first(where: { $0.id == editing.id }), f.failed {
                     // The edit went in, but the feature doesn't build with these values.
-                    Text(f.detail.isEmpty ? "These values don't build." : "These values don't build: \(f.detail)")
-                        .font(.caption).foregroundStyle(Theme.conflict).lineLimit(4)
+                    ErrorCard(text: .init(title: "These values don't build", detail: ErrorText.clean(f.detail)))
                 }
             }
             .padding(.horizontal, 16).padding(.bottom, 16).padding(.top, 4)

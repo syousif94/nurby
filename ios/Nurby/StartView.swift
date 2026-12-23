@@ -49,6 +49,7 @@ struct StartView: View {
                 .frame(maxWidth: 1100)
                 .frame(maxWidth: .infinity)
             }
+            ErrorToast(design: design).padding(20).frame(maxHeight: .infinity, alignment: .bottom)
             if busy { ProgressView().controlSize(.large).padding(24).glassEffect(in: .rect(cornerRadius: 20)) }
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: pickingDrawing ? DrawingDocument.extensions.map { UTType(filenameExtension: $0) ?? .data } : [.item]) { result in

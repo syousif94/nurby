@@ -1048,12 +1048,8 @@ struct SketchBar: View {
         .overlay(alignment: .topLeading) {
             // Above the bar (never over it).
             Group {
-                if let e = design.error {
-                    // Why the last sketch change was refused (an over-constraint, a conflict…): tap to dismiss.
-                    Text(e).font(.caption).foregroundStyle(Theme.conflict).lineLimit(3)
-                        .padding(.horizontal, 12).padding(.vertical, 6)
-                        .glassEffect(in: .rect(cornerRadius: 14))
-                        .onTapGesture { design.error = nil }
+                if design.error != nil {
+                    EmptyView()   // `ErrorToast` is there, saying why the last change was refused
                 } else if controller.tool == .select && regionCount == 0 && controller.picked.isEmpty && !design.sketchRegions.isEmpty {
                     Text("Tap inside a closed area to pick it, then Extrude.")
                         .font(.caption).foregroundStyle(.secondary).lineLimit(2)

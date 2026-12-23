@@ -292,19 +292,32 @@ struct AgentPanel<Footer: View>: View {
         case .tool(let ok):
             toolRow(e, ok: ok)
         case .error:
-            VStack(alignment: .leading, spacing: 6) {
-                Label(e.text, systemImage: "exclamationmark.octagon").font(.footnote).foregroundStyle(Theme.conflict)
-                    .contextMenu { copyButton(e.text) }
-                switch e.action {
-                case .signIn:
-                    Button("Sign in to Nurby AI", action: openSettings).font(.footnote.weight(.medium)).buttonStyle(.bordered).tint(Theme.agent)
-                case .manageAccount:
-                    Button("Manage account") { managing = true }.font(.footnote.weight(.medium)).buttonStyle(.bordered).tint(Theme.agent)
-                        .disabled(agent.proxyAccount == nil)
-                case nil:
-                    EmptyView()
-                }
-            }
+            errorRow(e)
+        }
+    }
+
+    /// What stopped the agent, with the way on: only the last one offers to try again or go on.
+    @ViewBuilder private func errorRow(_ e: AgentSession.Entry) -> some View {
+        let detail = ErrorText.clean(e.text)
+        let current = !agent.busy && agent.entries.last?.id == e.id
+        switch e.action {
+        case .signIn:
+            ErrorCard(text: .init(title: "Sign in to continue", detail: detail), tone: .setup, symbol: "person.crop.circle",
+                      action: .init(title: "Sign in to Nurby AI", symbol: "envelope.fill", run: openSettings))
+        case .settings:
+            ErrorCard(text: .init(title: "One thing first", detail: detail), tone: .setup, symbol: "key.horizontal.fill",
+                      action: .init(title: "Open Settings", symbol: "gearshape", run: openSettings))
+        case .manageAccount:
+            ErrorCard(text: .init(title: "Check your account", detail: detail), tone: .setup, symbol: "creditcard.fill",
+                      action: agent.proxyAccount == nil ? nil : .init(title: "Manage account", symbol: "creditcard") { managing = true })
+        case .carryOn:
+            ErrorCard(text: .init(title: "Paused", detail: detail), tone: .setup, symbol: "pause.fill",
+                      action: current ? .init(title: "Continue", symbol: "play.fill") { agent.send("continue", design: design) } : nil)
+        case .retry:
+            ErrorCard(text: .init(title: "The model didn't answer", detail: detail),
+                      action: current ? .init(title: "Try again", symbol: "arrow.clockwise") { agent.retry(design: design) } : nil)
+        case nil:
+            ErrorCard(text: .init(title: "The agent stopped", detail: detail))
         }
     }
 
