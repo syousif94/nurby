@@ -68,10 +68,16 @@ The user wants every finished change released for the Mac, without being asked e
 scripts/release-mac.sh "What changed, in a line or two for users"
 ```
 
-It has SelfStore build `Nurby-Mac`, sign it with Developer ID and notarize it, checks the result, publishes `Nurby.dmg` and
+It merges the current branch into `main`, has SelfStore build `Nurby-Mac`, sign it with Developer ID and notarize it, checks the result, publishes `Nurby.dmg` and
 `Nurby.zip` as a GitHub release, then commits and pushes `site/latest.json`, which the website and the app's updater read.
 
-- Release from `main` only. On another branch, finish and commit there, then ask the user about merging; release after the merge.
+- Every release is built from `main` with the latest working code in it. The script does this before it builds: it merges
+  `origin/main` and `main` into the current branch, then moves `main` up to it. The user has approved that merge, so don't ask.
+  Only release from a branch whose committed work is finished and builds. Never force-push.
+- Before you run it, look for finished work on other branches (`git branch -a --no-merged main`, `git worktree list`). Merge what
+  is clearly finished; leave out work in progress and tell the user what you left out.
+- If a merge conflicts, the script stops before building. Resolve it, build and check the app again, then rerun. Also check the
+  app again if the merge brought in code you hadn't built.
 - Other agents may be working in this checkout. If `git status` shows changes that aren't yours, don't commit, stash or
   discard them, and don't release over them: say the release is waiting on them.
 - Skip it, and say so, when nothing in the Mac app changed (docs, website or iPhone-only work), when SelfStore isn't running,
