@@ -501,6 +501,10 @@ struct DrawingTouchLayer: UIViewRepresentable {
         weak var dragGesture: UIPanGestureRecognizer?
         private var last = CGPoint.zero
         private var lastScroll = CGPoint.zero
+        private var lastScale: CGFloat = 1
+        /// How much of a pinch reaches the zoom (1 follows the fingers exactly, which felt far too quick):
+        /// at 0.5, spreading the fingers to four times their distance zooms in twice.
+        private static let pinchGain: CGFloat = 0.5
         private var down: CGPoint?
         private let ticks = UISelectionFeedbackGenerator()
         private var felt = ""
@@ -579,9 +583,12 @@ struct DrawingTouchLayer: UIViewRepresentable {
         }
 
         @objc func pinch(_ g: UIPinchGestureRecognizer) {
-            guard g.state == .changed || g.state == .began else { return }
-            doc.zoom(by: g.scale, about: g.location(in: g.view))
-            g.scale = 1
+            // Measured from the last event rather than by resetting `g.scale`, and from where the pinch was
+            // recognised, so it doesn't jump at the start.
+            if g.state == .began { lastScale = g.scale }
+            guard g.state == .changed, g.scale > 0, lastScale > 0 else { return }
+            doc.zoom(by: pow(g.scale / lastScale, Self.pinchGain), about: g.location(in: g.view))
+            lastScale = g.scale
         }
 
         @objc func scroll(_ g: UIPanGestureRecognizer) {
