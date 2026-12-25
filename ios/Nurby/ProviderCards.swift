@@ -12,6 +12,13 @@ struct ProviderCardInfo: Identifiable, Equatable {
     let look: Look
     /// A small line under the title, such as who runs the service behind the app's own AI.
     var note: String? = nil
+    /// What the provider gives, a line each. A card with points is twice as tall as the others (the app's own AI).
+    var points: [Point] = []
+
+    struct Point: Equatable {
+        let symbol: String
+        let text: String
+    }
 }
 
 /// A provider's moving backdrop (ProviderShaders.metal). Stands still with Reduce Motion.
@@ -59,6 +66,8 @@ struct ProviderStack: View {
     let settings: (String) -> Void
 
     private let radius: CGFloat = 22
+    /// A card's height; one with points is twice this.
+    private let height: CGFloat = 136
 
     var body: some View {
         VStack(spacing: 12) {
@@ -72,12 +81,25 @@ struct ProviderStack: View {
             ProviderBackdrop(look: p.look, tint: tint)
             LinearGradient(colors: [.black.opacity(0.28), .black.opacity(0.05), .black.opacity(0.5)], startPoint: .top, endPoint: .bottom)
         }
-        .frame(height: 136)
+        .frame(height: p.points.isEmpty ? height : height * 2)
         .overlay(alignment: .topLeading) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(p.title).font(.title3.weight(.bold))
                 if let note = p.note { Text(note).font(.caption2.weight(.semibold)).opacity(0.8).padding(.bottom, 2) }
                 Text(p.tagline).font(.footnote).opacity(0.88).lineLimit(2)
+                if !p.points.isEmpty {
+                    VStack(alignment: .leading, spacing: 7) {
+                        ForEach(p.points, id: \.text) { point in
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Image(systemName: point.symbol).font(.caption.weight(.semibold)).frame(width: 18)
+                                    .accessibilityHidden(true)
+                                Text(point.text).font(.footnote.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                    .padding(.top, 12)
+                    .padding(.trailing, -88)   // under the In use / Use button, the lines run the card's width
+                }
             }
             .foregroundStyle(.white)
             .padding(.leading, 16).padding(.top, 14).padding(.trailing, 104)

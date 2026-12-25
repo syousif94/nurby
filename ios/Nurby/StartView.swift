@@ -138,7 +138,7 @@ struct StartView: View {
     private var actions: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 12) {
-                actionButton("New design", "plus") { run { await design.newDesign() } }
+                actionButton("New design", "plus") { run { await design.newDesign(); agent.opensOnChat = true } }
                 actionButton("Import file", "square.and.arrow.down") { pickingDrawing = false; importing = true }
                 actionButton("Open drawing", "ruler") { pickingDrawing = true; importing = true }
                 if let last = designs.first {
@@ -238,6 +238,9 @@ struct StartView: View {
         prompt = ""
         run {
             await design.newDesign()
+            // The device's own model names the design from the request (else it is "Design", "Design 2"…).
+            design.suggestedName = await OnDeviceAI.projectName(for: text, what: "a part")
+            agent.opensOnChat = true
             agent.send(text, design: design)
         }
     }

@@ -17,7 +17,10 @@ final class AgentSession {
     }
 
     struct Entry: Identifiable {
-        enum Kind { case user, agent, thinking, tool(ok: Bool), error }
+        enum Kind { case user, agent, thinking, tool(ok: Bool), error
+            /// Something the agent asked with `ask_user`: the turn ended there, and the next message answers it.
+            case question
+        }
         let id = UUID()
         let kind: Kind
         var text: String
@@ -32,6 +35,8 @@ final class AgentSession {
         var live = false
         /// Errors: a button under the message.
         var action: ErrorAction? = nil
+        /// Questions: answers to pick from.
+        var options: [String] = []
     }
 
     /// A saved conversation (Application Support/Chats/<id>.json): what the recent-chats list shows.
@@ -59,6 +64,10 @@ final class AgentSession {
     /// Tokens and cost of every model call in this chat so far.
     private(set) var total = Usage()
     private(set) var chatID = UUID()
+    /// What the chat is about, in a few words (`OnDeviceAI.chatTitle`, after its first turn); until then it goes by its first message.
+    private var chatTitle: String?
+    /// Set by the start page for a new design: the studio opens on the chat.
+    var opensOnChat = false
     private var chatDesign = ""
     private var history: [[String: Any]] = []
     private var tools: [[String: Any]] = []
@@ -360,6 +369,7 @@ final class AgentSession {
         history = []
         total = Usage()
         chatID = UUID()
+        chatTitle = nil
     }
 
     // MARK: Saved chats
@@ -414,9 +424,11 @@ final class AgentSession {
             case "tool": kind = .tool(ok: true)
             case "toolError": kind = .tool(ok: false)
             case "error": kind = .error
+            case "question": kind = .question
             default: return nil
             }
-            return Entry(kind: kind, text: text, context: e["c"] as? String, arguments: e["a"] as? String, result: e["r"] as? String, usage: Usage(json: e["u"]))
+            return Entry(kind: kind, text: text, context: e["c"] as? String, arguments: e["a"] as? String, result: e["r"] as? String, usage: Usage(json: e["u"]),
+                         options: e["o"] as? [String] ?? [])
         }
         total = Usage(json: obj["usage"]) ?? Usage()
         history = obj["history"] as? [[String: Any]] ?? []
@@ -425,6 +437,7 @@ final class AgentSession {
             history = Anthropic.strippingThinking(history)
         }
         chatID = chat.id
+        chatTitle = obj["named"] as? String
         chatDesign = chat.design
     }
 
@@ -445,12 +458,14 @@ final class AgentSession {
             case .thinking: k = "thinking"
             case .tool(let ok): k = ok ? "tool" : "toolError"
             case .error: k = "error"
+            case .question: k = "question"
             }
             var out: [String: Any] = ["k": k, "t": e.text]
             if let c = e.context { out["c"] = c }
             if let u = e.usage { out["u"] = u.json }
             if let a = e.arguments { out["a"] = String(a.prefix(4000)) }
             if let r = e.result { out["r"] = String(r.prefix(4000)) }
+            if !e.options.isEmpty { out["o"] = e.options }
             return out
         }
         // Pictures are large: keep the words, note that a picture was there.
@@ -460,8 +475,9 @@ final class AgentSession {
             copy["content"] = parts.compactMap { $0["text"] as? String }.joined(separator: "\n") + "\n[picture not kept]"
             return copy
         }
-        let obj: [String: Any] = ["id": chatID.uuidString, "title": String(first.text.prefix(80)), "design": chatDesign,
+        var obj: [String: Any] = ["id": chatID.uuidString, "title": chatTitle ?? String(first.text.prefix(80)), "design": chatDesign,
                                   "updated": Date().timeIntervalSince1970, "entries": encoded, "history": slim, "usage": total.json]
+        if let chatTitle { obj["named"] = chatTitle }
         if let data = try? JSONSerialization.data(withJSONObject: obj) {
             try? data.write(to: chatsDir.appending(path: "\(chatID.uuidString).json"), options: .atomic)
         }
@@ -486,6 +502,54 @@ final class AgentSession {
         for (_, url) in chats.dropFirst(Self.keepChats) { try? FileManager.default.removeItem(at: url) }
         recentChats = chats.prefix(Self.keepChats).map(\.0)
     }
+
+    /// Names the chat once it has an answer: a few words from the device's own model, saved with it.
+    private func nameChat() {
+        guard chatTitle == nil,
+              let asked = entries.first(where: { if case .user = $0.kind { true } else { false } })?.text,
+              let reply = entries.last(where: { if case .agent = $0.kind { true } else if case .question = $0.kind { true } else { false } })?.text else { return }
+        let id = chatID
+        Task {
+            guard let title = await OnDeviceAI.chatTitle(request: asked, reply: reply), id == chatID, chatTitle == nil else { return }
+            chatTitle = title
+            saveChat()
+        }
+    }
+
+    // MARK: Questions
+
+    /// The tool the agent asks the person something with. It isn't SolidCraft's: the loop answers it itself.
+    static let askTool = "ask_user"
+
+    private static let askToolDefinition: [String: Any] = ["type": "function", "function": [
+        "name": askTool,
+        "description": "Ask the person a question and wait for their answer. Use it when the request can be read in ways that would give "
+            + "different parts, or when a choice is theirs to make (a size, a standard, which of two shapes) and a wrong guess would waste "
+            + "the work. Don't ask what you can find out with your tools or decide sensibly yourself. Ask one short question, with the likely "
+            + "answers as options when there are some; the person can also answer in their own words. Your turn ends with the question, "
+            + "and their answer comes back as this call's result.",
+        "parameters": [
+            "type": "object",
+            "properties": [
+                "question": ["type": "string", "description": "The question, in a sentence or two."],
+                "options": ["type": "array", "items": ["type": "string"], "description": "Two to four short answers to pick from."],
+            ],
+            "required": ["question"],
+        ] as [String: Any],
+    ] as [String: Any]]
+
+    /// The `ask_user` calls of the last reply that have no answer yet.
+    private var openQuestions: [String] {
+        guard let at = history.lastIndex(where: { $0["role"] as? String == "assistant" }) else { return [] }
+        let answered = Set(history[(at + 1)...].compactMap { $0["tool_call_id"] as? String })
+        return (history[at]["tool_calls"] as? [[String: Any]] ?? [])
+            .filter { ($0["function"] as? [String: Any])?["name"] as? String == Self.askTool }
+            .compactMap { $0["id"] as? String }
+            .filter { !answered.contains($0) }
+    }
+
+    /// The agent asked something and is waiting: the next message is the answer.
+    var awaitingAnswer: Bool { !busy && !openQuestions.isEmpty }
 
     func stop() {
         task?.cancel()
@@ -552,9 +616,14 @@ final class AgentSession {
             content += "\n\n[Selected in the viewport, and set as SolidCraft's current selection: "
                 + picks.map { p in p.context + (design.pickOrigins[p.id].map { o in o.isEmpty ? "" : ", made by " + o.map { "\"\($0.name)\"" }.joined(separator: " and ") } ?? "") }.joined(separator: "; ") + ". Face and edge indices are the ones select.set and inspect_design use.]"
         }
+        // The agent asked something (`ask_user`): this message is that call's result.
+        let asked = openQuestions
+        for id in asked { history.append(["role": "tool", "tool_call_id": id, "content": content]) }
         if images.isEmpty {
-            history.append(["role": "user", "content": content])
+            if asked.isEmpty { history.append(["role": "user", "content": content]) }
         } else {
+            // Tool results are text only: with an answer, the pictures follow it as a turn of their own.
+            if !asked.isEmpty { content = "[Sent with my answer.]" }
             content += "\n\n[\(images.count == 1 ? "An image is" : "\(images.count) images are") attached. A picture of the viewport, "
                 + "possibly with pen markup drawn on it, shows what the person is pointing at.]"
                 + Self.drawingContext(drawings)
@@ -624,6 +693,7 @@ final class AgentSession {
                 if design.name != "New design" { self?.chatDesign = design.name }
             }
             self?.saveChat()
+            if !Task.isCancelled { self?.nameChat() }
         }
     }
 
@@ -638,7 +708,7 @@ final class AgentSession {
         let provider = turn.provider, key = turn.key, model = turn.model
         let studio = design.studio
         if tools.isEmpty {
-            tools = Self.openAITools(from: (try? studio.toolsJson()) ?? "[]")
+            tools = Self.openAITools(from: (try? studio.toolsJson()) ?? "[]") + [Self.askToolDefinition]
         }
         let system = Self.systemPrompt(studio.instructions())
         var start = start
@@ -800,12 +870,23 @@ final class AgentSession {
             }
 
             var changed = false
+            var asked = false
             var shots: [UIImage] = []
             for call in calls {
                 let id = call["id"] as? String ?? UUID().uuidString
                 let fn = call["function"] as? [String: Any] ?? [:]
                 let name = fn["name"] as? String ?? ""
                 let args = fn["arguments"] as? String ?? "{}"
+                if name == Self.askTool {
+                    // No result yet: the person's next message is the answer (`send`).
+                    let obj = (try? JSONSerialization.jsonObject(with: Data(args.utf8))) as? [String: Any]
+                    let question = (obj?["question"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let options = (obj?["options"] as? [Any] ?? []).compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                    entries.append(.init(kind: .question, text: question.isEmpty ? "What would you like?" : question, usage: stepUsage, options: options))
+                    stepUsage = nil
+                    asked = true
+                    continue
+                }
                 let label = Self.label(name, args)
                 let i = entries.count
                 let callUsage = stepUsage
@@ -827,6 +908,12 @@ final class AgentSession {
                 if result.isError { toolMessage["_is_error"] = true }
                 history.append(toolMessage)
                 if !Self.readOnly.contains(name) { changed = true }
+            }
+            if asked {
+                // The turn waits for the person here. (Pictures from this step's other calls stay on their rows:
+                // a user turn can't come before the answer.)
+                if changed { turnChanged = true; await design.refresh() }
+                return
             }
             // Tool results are text only in the chat format both providers take here, so pictures a tool
             // returned (`screenshot`) follow the results as a user turn the model can see.

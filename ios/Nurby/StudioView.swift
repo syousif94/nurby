@@ -22,6 +22,8 @@ struct StudioView: View {
     @State private var showSidebar = true
     /// The Mac's chat (`HoverChat`): open, and held open after the pointer leaves.
     @State private var chatOpen = false
+    /// The bottom dock's panel it opens on and comes back to: the editor, or the chat for a new design.
+    @State private var dockHome = 1
     @State private var chatPinned = false
     /// The Mac's panel widths, set by dragging their edges.
     @AppStorage("macDrawerWidth") private var drawerWidth = 300.0
@@ -195,6 +197,8 @@ struct StudioView: View {
     var body: some View {
         ZStack {
             Theme.ground(scheme).ignoresSafeArea()
+                .onAppear(perform: openOnChat)
+                .onChange(of: agent.opensOnChat) { openOnChat() }
             ViewportView(meshes: design.meshes, revision: design.revision, selection: design.selection, affected: design.affected,
                          sketch: design.sketch, sketchCenter: sketcher.center, sketchPPM: sketcher.ppm,
                          visibleWidth: viewShare, offscreen: split ? 0 : reserved, offscreenBottom: reservedBottom, layoutKey: drawing ? drawLayout : viewLayout,
@@ -704,8 +708,8 @@ struct StudioView: View {
             .animation(.spring(duration: 0.35), value: editing)
             // Open on the editor. The panels' width follows the screen's (known a moment after the
             // dock appears, and new after a turn): put the editor back where it rests.
-            .onAppear { showDock(1) }
-            .onChange(of: dockWidth(1)) { showDock(1) }
+            .onAppear { showDock(dockHome) }
+            .onChange(of: dockWidth(1)) { showDock(dockHome) }
             .frame(height: dockHeight)
             .overlay(alignment: .top) { dockHandle.offset(y: -13) }
             .padding(margin)
@@ -988,6 +992,14 @@ struct StudioView: View {
             drawings.append((image, viewport.describe(DrawController.samples(ink))))
         }
         endDrawing()
+    }
+
+    /// A new design opens on the chat (`AgentSession.opensOnChat`, set by the start page).
+    private func openOnChat() {
+        guard agent.opensOnChat else { return }
+        agent.opensOnChat = false
+        dockHome = 2
+        showAgent()
     }
 
     private func showAgent() {

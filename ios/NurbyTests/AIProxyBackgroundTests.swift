@@ -212,6 +212,42 @@ struct AIProxyBackgroundTests {
         #expect(f.pending.all().isEmpty)
     }
 
+    // MARK: Questions
+
+    @Test func aQuestionEndsTheTurnAndTheNextMessageAnswersIt() async throws {
+        let f = Fixture()
+        let posts = Counter()
+        let ask = Wire.chunk(["choices": [["delta": ["tool_calls": [["index": 0, "id": "q1", "function": [
+            "name": "ask_user", "arguments": #"{"question":"Metric or imperial?","options":["Metric","Imperial"]}"#]]]]]]])
+        f.serve { req in
+            guard req.httpMethod == "POST", req.url?.path.hasSuffix("chat/completions") == true else { return Wire.json(["ok": true]) }
+            return [.head(200, Wire.jobHeaders), .body(Wire.sse(posts.next() == 1 ? [ask, Wire.usage] : [Wire.text("Metric it is."), Wire.usage]))]
+        }
+        let agent = f.agent()
+        let design = DesignModel()
+        #expect(agent.send("Make a bolt", design: design))
+        #expect(await until { !agent.busy })
+        // The question is shown with its answers, and the turn waits: no second call.
+        #expect(agent.entries.map(\.text) == ["Make a bolt", "Metric or imperial?"])
+        #expect(agent.entries.last?.options == ["Metric", "Imperial"])
+        #expect(agent.awaitingAnswer)
+        #expect(f.count("POST", "chat/completions") == 1)
+        // The next message goes back as the call's result, not as a new request.
+        #expect(agent.send("Metric", design: design))
+        #expect(await until { !agent.busy })
+        #expect(!agent.awaitingAnswer)
+        #expect(agent.entries.map(\.text) == ["Make a bolt", "Metric or imperial?", "Metric", "Metric it is."])
+        let history = f.history(agent.chatID)
+        #expect(history.map { $0["role"] as? String } == ["user", "assistant", "tool", "assistant"])
+        #expect(history[2]["tool_call_id"] as? String == "q1")
+        #expect(history[2]["content"] as? String == "Metric")
+        // A chat opened again shows the question (answered, so without its buttons' turn).
+        let again = f.agent()
+        again.open(try #require(again.chat(agent.chatID)))
+        #expect(again.entries.map(\.text) == agent.entries.map(\.text))
+        #expect(again.entries[1].options == ["Metric", "Imperial"])
+    }
+
     // MARK: Picking a step up later
 
     @Test func resumesFromAPendingStep() async throws {

@@ -293,7 +293,39 @@ struct AgentPanel<Footer: View>: View {
             toolRow(e, ok: ok)
         case .error:
             errorRow(e)
+        case .question:
+            questionRow(e)
         }
+    }
+
+    /// Something the agent asked: the question on a card, with its answers as buttons while it is the one being
+    /// waited on (typing in the message box answers it too).
+    private func questionRow(_ e: AgentSession.Entry) -> some View {
+        let current = agent.awaitingAnswer && agent.entries.last?.id == e.id
+        return VStack(alignment: .leading, spacing: 8) {
+            Label("Question", systemImage: "questionmark.bubble.fill")
+                .font(.caption.weight(.semibold)).foregroundStyle(Theme.agent)
+            Text(LocalizedStringKey(e.text)).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+            if current {
+                ForEach(e.options, id: \.self) { option in
+                    Button { agent.send(option, design: design) } label: {
+                        Text(option).font(.subheadline.weight(.medium)).multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 12).padding(.vertical, 9)
+                            .background(Theme.agent.opacity(0.14), in: .rect(cornerRadius: 12, style: .continuous))
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                }
+                Text(e.options.isEmpty ? "Type your answer below." : "Or type your own answer below.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let u = e.usage { usageLine(u) }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.agent.opacity(0.08), in: .rect(cornerRadius: 16, style: .continuous))
+        .contextMenu { copyButton(e.text) }
     }
 
     /// What stopped the agent, with the way on: only the last one offers to try again or go on.

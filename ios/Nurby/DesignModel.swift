@@ -210,7 +210,7 @@ final class DesignModel {
         guard !saving, viewingVersion == nil else { return }
         saving = true
         defer { saving = false }
-        let params: [String: Any] = path == nil ? ["path": Self.freeURL(base: "Design").path] : [:]
+        let params: [String: Any] = path == nil ? ["path": Self.freeURL(base: suggestedName?.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-") ?? "Design").path] : [:]
         let command = path == nil ? "file.save_as" : "file.save"
         if let e = await execute(command, params) {
             error = "Couldn't save: \(e)"
@@ -1004,7 +1004,12 @@ final class DesignModel {
         return await run("file.export", ["path": url.path]) ? url : nil
     }
 
+    /// What a new design's file is called when it is first saved, instead of "Design" (the start page: a name
+    /// made from the request).
+    var suggestedName: String?
+
     func newDesign() async {
+        suggestedName = nil
         viewingVersion = nil; workspace = nil
         await run("file.new")
         UserDefaults.standard.removeObject(forKey: Self.lastKey)

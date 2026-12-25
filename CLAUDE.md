@@ -281,5 +281,12 @@ length, `flip` and edges. Edges are held as points like a fillet's (`roundsEdges
 orange down), lists the blank size, rule and bends, and shares the DXF (`sheet.export_dxf`, also in the design menu) or the bend table CSV from Exports. The agent is told to read
 SolidCraft's `solidcraft-sheetmetal` skill before sheet metal work. Not in the touch UI yet (agent only): contour / path flanges, fold, convert, perforate, flange segments, several rules.
 Test: `cargo test -p nurby-core sheet_metal`.
+Questions: the agent has one tool that isn't SolidCraft's, `ask_user {question, options?}` (`AgentSession.askTool`, added to the tool list). The loop doesn't answer it: it shows
+a `.question` entry (`AgentPanel.questionRow`: a card with the options as buttons while it is the one waited on) and ends the turn; the next message (typed, or a tapped option) goes into
+the history as that call's tool result instead of a user message (`openQuestions`, `awaitingAnswer`; pictures sent with an answer follow it as a user turn). Test: `aQuestionEndsTheTurnAndTheNextMessageAnswersIt`.
+On-device model (`OnDeviceAI.swift`, Apple's FoundationModels; same file in Traces): a design started from the start page's prompt is named from the request (`DesignModel.suggestedName`,
+used by the first save instead of "Design"), and a chat gets a title of a few words after its first answered turn (`AgentSession.nameChat`, saved as `named`). Without the model both fall
+back to what they were. A new design opens on the chat (`AgentSession.opensOnChat` → `StudioView.openOnChat`; the dock's home panel becomes the agent). The composer's model button has no menu: it opens Settings.
+Settings' Nurby AI card is twice the height of the others and lists what it gives (`ProviderCardInfo.points`): supports Nurby's development, one bill for all models, replies come through Intelligram so they are never interrupted.
 Not yet: arcs in the touch sketcher,
 voice input, a Metal/wgpu viewport, the 60 fps / 50-feature gate on an iPad.
