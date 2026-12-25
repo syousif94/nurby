@@ -46,7 +46,7 @@ struct ProviderBackdrop: View {
 }
 
 /// The providers as cards down the page, each on its own moving backdrop. The one the agent runs on has a
-/// bright green border; a tap on another card makes it the one. Every card names its model on a button
+/// bright blue ring around it; a tap on another card makes it the one. Every card names its model on a button
 /// (bottom right) that opens the model picker, and has a gear (top right) for its key or account.
 struct ProviderStack: View {
     let providers: [ProviderCardInfo]
@@ -61,15 +61,18 @@ struct ProviderStack: View {
     let settings: (String) -> Void
 
     private let radius: CGFloat = 22
-    /// The border of the card in use: a bright green.
-    private static let inUse = Color(red: 0.2, green: 0.95, blue: 0.4)
+    /// The ring around the card in use: a bright blue.
+    private static let inUse = Color(red: 0.1, green: 0.55, blue: 1)
+    /// How far out from the card the ring's outer edge sits (a 3 pt line and a 3 pt gap).
+    private let ring: CGFloat = 6
     /// A card's height; one with points is twice this.
     private let height: CGFloat = 136
 
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 14) {
             ForEach(providers) { card($0) }
         }
+        .padding(ring)   // room for the ring around the card in use
     }
 
     private func card(_ p: ProviderCardInfo) -> some View {
@@ -146,7 +149,15 @@ struct ProviderStack: View {
         .clipShape(.rect(cornerRadius: radius, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .strokeBorder(on ? Self.inUse : .white.opacity(0.14), lineWidth: on ? 3 : 1)
+                .strokeBorder(.white.opacity(0.14), lineWidth: 1)
+                .allowsHitTesting(false)
+        }
+        // In use: a bright blue ring around the card, a small gap out from it.
+        .overlay {
+            RoundedRectangle(cornerRadius: radius + ring, style: .continuous)
+                .strokeBorder(Self.inUse, lineWidth: 3)
+                .padding(-ring)
+                .opacity(on ? 1 : 0)
                 .allowsHitTesting(false)
         }
         .animation(.snappy, value: on)

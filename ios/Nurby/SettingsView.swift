@@ -42,7 +42,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Agent")
                 } footer: {
-                    Text("The agent runs on the one with the green border: tap a card to use it. Each keeps its own model and key.")
+                    Text("The agent runs on the one with the blue ring: tap a card to use it. Each keeps its own model and key.")
                 }
                 #if targetEnvironment(macCatalyst)
                 UpdateSection()
