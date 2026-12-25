@@ -6,7 +6,7 @@ import UIKit
 /// SolidCraft's own agents use (`execute`, `batch`, `inspect_design`, `measure`…).
 @MainActor @Observable
 final class AgentSession {
-    /// What an error row's button does: sign in again (AI Proxy 401) or open AI Proxy's Manage account (402, 429).
+    /// What an error row's button does: sign in again (Intelligram 401) or open Intelligram's Manage account (402, 429).
     enum ErrorAction { case signIn, manageAccount
         /// Settings, for a key or a model.
         case settings
@@ -68,14 +68,14 @@ final class AgentSession {
     private let net: URLSession
     private let pending: AIProxy.PendingStore
     private let chatsDir: URL
-    /// Returns once the app is in front: a dropped AI Proxy stream is picked up again then.
+    /// Returns once the app is in front: a dropped Intelligram stream is picked up again then.
     var waitActive: @MainActor () async -> Void = { await AIProxy.waitUntilActive() }
     var retryDelay: Duration = .seconds(1)
-    /// Called the first time (and each time) a message goes out through AI Proxy: asks to allow notifications.
+    /// Called the first time (and each time) a message goes out through Intelligram: asks to allow notifications.
     var askNotifications: (@MainActor () -> Void)?
-    /// This device's APNs token (hex), once Apple gave one: registered with AI Proxy for the signed-in account.
+    /// This device's APNs token (hex), once Apple gave one: registered with Intelligram for the signed-in account.
     var deviceToken: String? { didSet { if deviceToken != oldValue { registerDevice() } } }
-    /// The AI Proxy turn that is running: its sign-in, whether a model call is in flight, and that call's job
+    /// Intelligram turn that is running: its sign-in, whether a model call is in flight, and that call's job
     /// once the response's headers named it.
     private var live: (account: AIProxy.Account, calling: Bool, job: String?)?
     private var resuming = false
@@ -98,9 +98,9 @@ final class AgentSession {
     /// OpenRouter keeps the original UserDefaults names, so existing settings carry over.
     private static func defaultsKey(_ name: String, _ p: Provider) -> String { p == .openRouter ? name : "\(name).\(p.rawValue)" }
 
-    // MARK: AI Proxy
+    // MARK: Intelligram
 
-    /// Which AI Proxy server (Settings › Developer); each has its own sign-in.
+    /// Which Intelligram server (Settings › Developer); each has its own sign-in.
     var proxyServer: AIProxy.Server = .current {
         didSet {
             guard proxyServer != oldValue else { return }
@@ -129,7 +129,7 @@ final class AgentSession {
         settingsChanged()
     }
 
-    /// Tells AI Proxy where to send this account's notifications (at launch, after sign-in, when the token changes).
+    /// Tells Intelligram where to send this account's notifications (at launch, after sign-in, when the token changes).
     func registerDevice() {
         guard let token = deviceToken, let account = proxyAccount else { return }
         let jobs = AIProxy.Jobs(account: account, session: net)
@@ -165,7 +165,7 @@ final class AgentSession {
         }
     }
 
-    /// The current provider's key (Keychain; AI Proxy's comes from signing in).
+    /// The current provider's key (Keychain; Intelligram's comes from signing in).
     var apiKey: String? {
         get { key(for: provider) }
         set { setKey(newValue, for: provider) }
@@ -338,7 +338,7 @@ final class AgentSession {
     private let maxSteps = 60
     private let maxToolText = 24_000
 
-    /// `proxy` and `model` (tests): an AI Proxy sign-in to use instead of the Keychain's.
+    /// `proxy` and `model` (tests): an Intelligram sign-in to use instead of the Keychain's.
     init(session: URLSession = .shared, pending: AIProxy.PendingStore = .shared, chats: URL? = nil,
          proxy: AIProxy.Account? = nil, model: String? = nil) {
         net = session
@@ -491,7 +491,7 @@ final class AgentSession {
         task?.cancel()
         task = nil
         busy = false
-        // AI Proxy keeps running a background request whose connection is dropped: cancel it there too, so it
+        // Intelligram keeps running a background request whose connection is dropped: cancel it there too, so it
         // stops costing money and never notifies.
         guard let live else { return }
         self.live = nil
@@ -587,7 +587,7 @@ final class AgentSession {
         run(turn, design: design, title: Self.versionTitle(asked.text))
     }
 
-    /// One turn's model: the provider, its key and model, and for AI Proxy the sign-in and server.
+    /// One turn's model: the provider, its key and model, and for Intelligram the sign-in and server.
     private struct Turn {
         let provider: Provider
         let key: String
@@ -602,7 +602,7 @@ final class AgentSession {
     private enum Start {
         /// A new model call.
         case fresh
-        /// An AI Proxy background request that was already sent: read its stored reply.
+        /// An Intelligram background request that was already sent: read its stored reply.
         case job(String)
         /// The reply is already the last message of the history: go on with its tool calls.
         case saved
@@ -627,7 +627,7 @@ final class AgentSession {
         }
     }
 
-    /// What AI Proxy's notification for this chat is titled: the design's name, else how the chat began.
+    /// What Intelligram's notification for this chat is titled: the design's name, else how the chat began.
     private var notificationTitle: String {
         if !chatDesign.isEmpty, chatDesign != "New design" { return chatDesign }
         let first = entries.first(where: { if case .user = $0.kind { true } else { false } })?.text ?? ""
@@ -666,7 +666,7 @@ final class AgentSession {
                     if entries[i].text.isEmpty { entries.remove(at: i) }
                 }
             }
-            // AI Proxy: the call is a background request. Its job is written down the moment the response's
+            // Intelligram: the call is a background request. Its job is written down the moment the response's
             // headers arrive, with the chat saved as it was sent, so the step can be picked up after anything.
             let chat = chatID
             var job: String?
@@ -844,7 +844,7 @@ final class AgentSession {
         entries.append(.init(kind: .error, text: "Stopped after \(maxSteps) steps, to check in with you.", action: .carryOn))
     }
 
-    // MARK: AI Proxy background requests
+    // MARK: Intelligram background requests
 
     /// The job of a call whose connection was lost before the response's headers: the chat's newest unseen
     /// job, if the server started one since `since`. Nil when it never got the request.
@@ -874,7 +874,7 @@ final class AgentSession {
         return await design.open(saved.url)
     }
 
-    /// Picks up an AI Proxy model call that was sent and never finished here (the app was closed or suspended):
+    /// Picks up an Intelligram model call that was sent and never finished here (the app was closed or suspended):
     /// at launch, when the app comes to the front, and from a notification. Opens that chat, reads the stored
     /// reply, and carries on with its tool calls and the next steps. A failed call shows its error; one that
     /// was cancelled or has expired is dropped. `only`: just this chat's.

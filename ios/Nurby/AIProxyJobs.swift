@@ -1,15 +1,15 @@
 import Foundation
 import UIKit
 
-/// AI Proxy background requests (aiproxy/docs/APP_INTEGRATION.md, "Background requests"): the server finishes
+/// Intelligram background requests (intelligram/docs/APP_INTEGRATION.md, "Background requests"): the server finishes
 /// a model call without the app, keeps the reply for 7 days and notifies the user's devices unless the app
-/// acknowledged it. Every model call Nurby sends through AI Proxy is one. This file holds what a call sends
+/// acknowledged it. Every model call Nurby sends through Intelligram is one. This file holds what a call sends
 /// (`Call`), what is kept on disk to pick a call up after the app was closed (`PendingStep`), and the
 /// `jobs` / `devices` endpoints (`Jobs`).
 extension AIProxy {
     /// The response header that names a background request's job.
     static let jobHeader = "X-AIProxy-Job"
-    /// The bundle id AI Proxy knows Nurby by (notifications are sent to it).
+    /// The bundle id Intelligram knows Nurby by (notifications are sent to it).
     static let bundleID = "com.sammy.nurby"
 
     /// What makes a `chat/completions` call a background request, and how its stream is followed.

@@ -218,7 +218,7 @@ struct RootView: View {
             if ProcessInfo.processInfo.arguments.contains("-NurbySettings") { openSettings() }
             await resume()
         }
-        // AI Proxy finishes a model call without the app: pick the reply up when the app is back.
+        // Intelligram finishes a model call without the app: pick the reply up when the app is back.
         .onChange(of: scenePhase) {
             guard scenePhase == .active else { return }
             push.agent = agent   // notifications go to the window in front

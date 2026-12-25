@@ -10,6 +10,8 @@ struct ProviderCardInfo: Identifiable, Equatable {
     let title: String
     let tagline: String
     let look: Look
+    /// A small line under the title, such as who runs the service behind the app's own AI.
+    var note: String? = nil
 }
 
 /// A provider's moving backdrop (ProviderShaders.metal). Stands still with Reduce Motion.
@@ -74,6 +76,7 @@ struct ProviderStack: View {
         .overlay(alignment: .topLeading) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(p.title).font(.title3.weight(.bold))
+                if let note = p.note { Text(note).font(.caption2.weight(.semibold)).opacity(0.8).padding(.bottom, 2) }
                 Text(p.tagline).font(.footnote).opacity(0.88).lineLimit(2)
             }
             .foregroundStyle(.white)

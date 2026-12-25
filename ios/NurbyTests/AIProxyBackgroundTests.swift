@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import Nurby
 
-/// AI Proxy background requests (aiproxy/docs/APP_INTEGRATION.md): the headers, the job id kept on disk,
+/// Intelligram background requests (intelligram/docs/APP_INTEGRATION.md): the headers, the job id kept on disk,
 /// ack, reattaching through `/stream`, picking a step up later, cancel and device registration.
 /// Everything talks to `StubServer` (a URLProtocol) on made-up `.test` hosts: never the real servers.
 @MainActor
@@ -73,8 +73,8 @@ struct AIProxyBackgroundTests {
         f.serve { _ in [.head(200, ["Content-Type": "text/event-stream"]), .body(Wire.sse([Wire.text("hi"), Wire.usage]))] }
         // Your own OpenRouter key: an ordinary request.
         _ = try await OpenRouter.complete(base: f.base, key: "sk-or", model: "m", price: nil, messages: [], tools: [], session: f.session)
-        // AI Proxy: a background request, titled and tied to the chat.
-        _ = try await OpenRouter.complete(base: f.base, service: "AI Proxy", key: "sk-aip", model: "m", price: nil, messages: [], tools: [],
+        // Intelligram: a background request, titled and tied to the chat.
+        _ = try await OpenRouter.complete(base: f.base, service: "Intelligram", key: "sk-aip", model: "m", price: nil, messages: [], tools: [],
                                           background: f.call("chat-1", title: "Bracket é/1"), session: f.session)
         let posts = f.requests.filter { $0.path.hasSuffix("chat/completions") }
         #expect(posts.count == 2)
@@ -149,7 +149,7 @@ struct AIProxyBackgroundTests {
         var bg = f.call()
         bg.onJob = { jobs.append($0) }
         bg.onRestart = { restarts += 1; thinking = "" }
-        let message = try await OpenRouter.complete(base: f.base, service: "AI Proxy", key: "k", model: "m", price: nil, messages: [], tools: [],
+        let message = try await OpenRouter.complete(base: f.base, service: "Intelligram", key: "k", model: "m", price: nil, messages: [], tools: [],
                                                     background: bg, session: f.session, onThinking: { thinking += $0 })
         #expect(jobs == ["job_1"] && restarts == 1)
         #expect(f.count("POST", "chat/completions") == 1)
@@ -169,7 +169,7 @@ struct AIProxyBackgroundTests {
             if req.httpMethod == "POST" { return [.head(200, Wire.jobHeaders), .fail(.networkConnectionLost)] }
             return tries.next() < 3 ? [.fail(.notConnectedToInternet)] : [.head(200, Wire.jobHeaders), .body(Wire.sse([Wire.text("late"), Wire.usage]))]
         }
-        let message = try await OpenRouter.complete(base: f.base, service: "AI Proxy", key: "k", model: "m", price: nil, messages: [], tools: [],
+        let message = try await OpenRouter.complete(base: f.base, service: "Intelligram", key: "k", model: "m", price: nil, messages: [], tools: [],
                                                     background: f.call(), session: f.session)
         #expect(message["content"] as? String == "late")
         #expect(f.count("POST", "chat/completions") == 1 && f.count("GET", "stream") == 3)
@@ -180,7 +180,7 @@ struct AIProxyBackgroundTests {
         var bg = g.call()
         bg.attempts = 3
         await #expect(throws: AIProxy.Detached.self) {
-            _ = try await OpenRouter.complete(base: g.base, service: "AI Proxy", key: "k", model: "m", price: nil, messages: [], tools: [], background: bg, session: g.session)
+            _ = try await OpenRouter.complete(base: g.base, service: "Intelligram", key: "k", model: "m", price: nil, messages: [], tools: [], background: bg, session: g.session)
         }
         #expect(g.count("POST", "chat/completions") == 1 && g.count("GET", "stream") == 3)
     }

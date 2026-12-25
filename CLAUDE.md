@@ -32,7 +32,7 @@ After each change: build, commit, deploy to SelfStore if it is running here, and
   `DesignModel`; while a sketch is open the viewport camera goes orthographic onto its plane and a
   SwiftUI Canvas + UIKit gesture layer draw on top, in sketch mm.
 - The agent (`AgentSession`) is Claude through the Claude API (`Anthropic.swift`, raw HTTP Messages API,
-  Anthropic API key), any tool-calling OpenRouter model (`OpenRouter.swift`), or AI Proxy (`AIProxy.swift`: the same
+  Anthropic API key), any tool-calling OpenRouter model (`OpenRouter.swift`), or Intelligram (`AIProxy.swift`: the same
   OpenRouter client at `{host}/api/v1` with a key from signing in by email), chosen per `Provider`
   in Settings or the composer's model menu; each provider has its own Keychain key, model and recents.
   History is kept in OpenAI chat format; `Anthropic` converts it per request and keeps Claude's raw
@@ -92,7 +92,7 @@ The agent accepts pictures (OpenAI multipart content, JPEG ≤1568 px): pen mark
 snapshots, photos and image files, shown as thumbnails in the composer and the transcript.
 Tapping a feature row opens its panel in the sidebar; while editing, the faces the feature made are
 tinted blue (`DesignModel.focus` → `affected`, from topology names).
-Agent chats are saved to Application Support/Chats/*.json after each turn (and at each step with AI Proxy; pictures dropped); an empty
+Agent chats are saved to Application Support/Chats/*.json after each turn (and at each step with Intelligram; pictures dropped); an empty
 chat lists that design's chats above the input (`AgentSession.chats(for:)`, by design name; `DesignModel.onRename` moves them with a rename). The panel's header says "Chat": back chevron to the list while a chat is open (off while a turn runs), then cost, new chat and settings; no history menu.
 The last design is remembered by file name (the app container path changes on reinstall/update).
 Feature editing: double-tap or "Edit…" on an extrude/revolve/fillet/chamfer/shell row loads
@@ -195,15 +195,15 @@ The Mac app is the iPad app through Mac Catalyst (`Nurby-Mac` target; the xcfram
 Pointer hover (Mac, iPad trackpad/Pencil): in a sketch,
 the drawing tools show the snap, its guides and the line / rectangle / circle a click would finish (`SketchController.pointer`, `UIHoverGestureRecognizer`).
 Snap guides are full-strength orange, 1.5 pt, dashed 4/3.
-AI Proxy (contract: `../aiproxy/docs/APP_INTEGRATION.md`, app id and callback scheme `nurby`): Settings' first provider. "Sign in with
+Intelligram (contract: `../intelligram/docs/APP_INTEGRATION.md`, app id and callback scheme `nurby`): Settings' first provider. "Sign in with
 email" runs `ASWebAuthenticationSession` on `{host}/connect`, checks `state` and that `base_url` is on that server, and keeps key/email/base_url
 as JSON in the Keychain per server (`aiproxy-live` / `aiproxy-test`); signed in, it shows the email, today's spend / limit (`GET /key`),
 Manage account (`AIProxyManageView`: `/manage` in a WKWebView with a Bearer header and a non-persistent data store; status refreshes on
 close) and Sign out (deletes the key). Errors: 401 signs out (error row with "Sign in"), 402 / 429 show the message with "Manage account"
-(`Entry.action`). Settings › Developer › "AI Proxy server: Live / Test" (TEST badge by the provider); Test offers the free `aiproxy/echo`
+(`Entry.action`). Settings › Developer › "Intelligram server: Live / Test" (TEST badge by the provider); Test offers the free `aiproxy/echo`
 model (no tools: the agent just shows its reply). Unit tests: `NurbyTests` (Swift Testing, `xcodebuild test -scheme Nurby`).
-AI Proxy background requests (`AIProxyJobs.swift`, `AIProxyPush.swift`; contract's "Background requests"): every model call sent through
-AI Proxy (never the Claude API or the user's own OpenRouter key) carries `X-AIProxy-Background: 1`, `-Title` (design name, else the chat's first
+Intelligram background requests (`AIProxyJobs.swift`, `AIProxyPush.swift`; contract's "Background requests"): every model call sent through
+Intelligram (never the Claude API or the user's own OpenRouter key) carries `X-AIProxy-Background: 1`, `-Title` (design name, else the chat's first
 line, percent-encoded) and `-Ref` (the chat id), so the server finishes it without the app. Each step first saves the chat (the history up to
 the call), and when the response's headers arrive writes a `PendingStep` (job, chat, server, design, model, history count) to
 Application Support/AIProxy/Pending/<chat>.json. Whole reply read: chat saved, step removed, `POST jobs/{id}/ack`. Connection lost once the
@@ -215,13 +215,13 @@ opens the chat and its design, reads the reply and carries on with the tool call
 drops it; a chat file with more history than the step's count already has the reply (`Start.saved`: only its tool calls run). Notifications
 (iPhone/iPad only; the Mac app is ad hoc signed, so it never registers): `Nurby.entitlements` (`aps-environment`), `Nurby-Info.plist`
 (`UIBackgroundModes: remote-notification`, merged with the generated plist), `AppDelegate`; the token goes to `POST devices` at launch, after
-sign-in and on a server switch, `DELETE devices/{token}` on sign-out; permission is asked the first time a message is sent with AI Proxy. A tap
+sign-in and on a server switch, `DELETE devices/{token}` on sign-out; permission is asked the first time a message is sent with Intelligram. A tap
 opens the chat (`aiproxy.ref`) and resumes; in front, no banner for the chat whose turn is running; delivered in the background,
 `AgentSession.storeReply` saves the reply into the chat's file (tools are not run there; they run on return). Tests: `AIProxyBackgroundTests`
 (a URLProtocol stub, never the real hosts).
-Providers (`Provider`, in list order): Nurby AI (the AI Proxy; that name in everything the user reads, "AI Proxy" in code), OpenRouter,
+Providers (`Provider`, in list order): Nurby AI (Intelligram, at intelligram.org; "Nurby AI" in everything the user reads, with "Powered by Intelligram" under it on the provider card and in its settings; `AIProxy` in code), OpenRouter,
 Anthropic, OpenAI (`OpenRouter.complete(openAI: true)` on api.openai.com/v1: `stream_options` for usage, no OpenRouter fields, model list
-from `/v1/models` without prices, so its chats show tokens only). AI Proxy is always the Live server; Settings has no switch (`-aiproxyTest`
+from `/v1/models` without prices, so its chats show tokens only). Intelligram is always the Live server; Settings has no switch (`-aiproxyTest`
 launch argument picks Test). Web search: with Nurby AI and OpenRouter every call offers OpenRouter's server tool
 (`OpenRouter.webSearchTool`, Exa, 5 results); `usage.server_tool_use_details.web_search_requests` → `Usage.searches`, priced from
 `cost_details` when it is there, else `Usage.searchPrice` each (already inside `usage.cost`, so the chat total has it); the transcript gets

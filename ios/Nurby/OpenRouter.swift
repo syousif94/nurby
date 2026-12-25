@@ -1,7 +1,7 @@
 import Foundation
 
 /// A minimal OpenRouter client: the model list and streamed chat completions with tools
-/// (OpenAI-compatible format). The AI Proxy speaks the same API, so it uses this client with its own
+/// (OpenAI-compatible format). Intelligram speaks the same API, so it uses this client with its own
 /// base URL (`{host}/api/v1`) and key.
 enum OpenRouter {
     static let base = URL(string: "https://openrouter.ai/api/v1")!
@@ -107,7 +107,7 @@ enum OpenRouter {
     }
 
     /// One streamed chat completion. `messages` and `tools` are OpenAI-format JSON objects. `onThinking` gets
-    /// each piece of the model's reasoning, for models that share it. `background` (AI Proxy only) sends it as a
+    /// each piece of the model's reasoning, for models that share it. `background` (Intelligram only) sends it as a
     /// background request: once the job id is known, a lost connection reattaches to the job's stream instead
     /// of failing (and never sends the POST again, which would bill twice).
     /// `webSearch` offers OpenRouter's web search tool beside `tools`; `openAI` is OpenAI's own API (it refuses
@@ -158,7 +158,7 @@ enum OpenRouter {
         (model.hasPrefix("~") ? String(model.dropFirst()) : model).hasPrefix("openai/")
     }
 
-    /// The reply of an AI Proxy background request, read from `GET jobs/{id}/stream`: the same SSE from its
+    /// The reply of an Intelligram background request, read from `GET jobs/{id}/stream`: the same SSE from its
     /// first byte (live while the call still runs), into a clean accumulator. A connection that fails is tried
     /// again once the app is active; `AIProxy.Detached` after several failures in a row (the reply stays stored).
     @MainActor static func reattach(base: URL, service: String = "Nurby AI", key: String, job: String, price: Price?, call: AIProxy.Call,

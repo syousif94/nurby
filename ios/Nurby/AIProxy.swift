@@ -2,9 +2,9 @@ import Foundation
 import SwiftUI
 import WebKit
 
-/// AI Proxy: a paid, OpenRouter-compatible API the user signs in to by email (billed daily to their card).
+/// Intelligram: a paid, OpenRouter-compatible API the user signs in to by email (billed daily to their card).
 /// The agent talks to it with the OpenRouter client, at `{host}/api/v1` with the proxy's key.
-/// The server contract is aiproxy/docs/APP_INTEGRATION.md: connect URL and callback, Live/Test servers,
+/// The server contract is intelligram/docs/APP_INTEGRATION.md: connect URL and callback, Live/Test servers,
 /// `/key` status, error codes and the `/manage` web view.
 enum AIProxy {
     /// Nurby's app id on the proxy, and the scheme its sign-in calls back on.
@@ -21,7 +21,7 @@ enum AIProxy {
 
         var id: String { rawValue }
         var title: String { self == .live ? "Live" : "Test" }
-        var host: URL { URL(string: self == .live ? "https://aiproxy.sammyy.dev" : "https://aiproxy-test.sammyy.dev")! }
+        var host: URL { URL(string: self == .live ? "https://intelligram.org" : "https://dev.intelligram.org")! }
         /// Keychain account of this server's sign-in.
         var account: String { "aiproxy-\(rawValue)" }
 
@@ -41,8 +41,11 @@ enum AIProxy {
         let baseURL: URL
     }
 
+    /// A sign-in saved when the server had another address (aiproxy.sammyy.dev, before Intelligram) keeps
+    /// its key and moves to `server`'s API: the key never goes to a host other than the server's.
     static func account(_ server: Server) -> Account? {
-        Keychain.read(server.account).flatMap { try? JSONDecoder().decode(Account.self, from: Data($0.utf8)) }
+        guard let saved = Keychain.read(server.account).flatMap({ try? JSONDecoder().decode(Account.self, from: Data($0.utf8)) }) else { return nil }
+        return saved.baseURL.host() == server.host.host() ? saved : Account(key: saved.key, email: saved.email, baseURL: server.host.appending(path: "api/v1"))
     }
 
     /// Stores (or, with nil, deletes) a server's sign-in.

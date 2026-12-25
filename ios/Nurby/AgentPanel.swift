@@ -21,7 +21,7 @@ struct AgentPanel<Footer: View>: View {
     @ViewBuilder var footer: Footer
     /// Tool rows opened to show their arguments and result.
     @State private var expanded: Set<UUID> = []
-    /// AI Proxy's Manage account, opened from a 402 / 429 error row.
+    /// Intelligram's Manage account, opened from a 402 / 429 error row.
     @State private var managing = false
 
     var body: some View {

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Where the agent's model runs: Nurby AI (the AI Proxy: sign in by email, no key), or the user's own
+/// Where the agent's model runs: Nurby AI (Intelligram: sign in by email, no key), or the user's own
 /// key for OpenRouter, Anthropic's Claude API or OpenAI. Each keeps its own key (Keychain) and chosen model.
 /// The order is the order of the provider lists.
 enum Provider: String, CaseIterable, Identifiable {
@@ -23,7 +23,7 @@ enum Provider: String, CaseIterable, Identifiable {
         case .openAI: "OpenAI API key"
         }
     }
-    /// Keychain account the key is stored under (AI Proxy keeps one per server: `AIProxy.Server.account`).
+    /// Keychain account the key is stored under (Intelligram keeps one per server: `AIProxy.Server.account`).
     var keyAccount: String {
         switch self {
         case .anthropic: "anthropic"
@@ -61,7 +61,7 @@ enum Provider: String, CaseIterable, Identifiable {
     }
     /// Whether the user pastes a key (Nurby AI signs in instead).
     var takesKey: Bool { self != .aiProxy }
-    /// Whether the model can search the web (OpenRouter's server tool, which the AI Proxy passes on).
+    /// Whether the model can search the web (OpenRouter's server tool, which Intelligram passes on).
     var searchesWeb: Bool { self == .aiProxy || self == .openRouter }
 }
 

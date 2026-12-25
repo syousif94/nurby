@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import Nurby
 
-/// AI Proxy's contract (aiproxy/docs/APP_INTEGRATION.md): connect URL, callback, `/key` status and errors.
+/// Intelligram's contract (intelligram/docs/APP_INTEGRATION.md): connect URL, callback, `/key` status and errors.
 /// No network: nothing here calls the Live or Test servers.
 struct AIProxyTests {
     /// OpenAI's models send a summary of their thinking, in `reasoning_details`, only when asked.
@@ -24,10 +24,10 @@ struct AIProxyTests {
     @Test func connectURL() throws {
         let url = AIProxy.connectURL(.test, state: "abc123")
         let c = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
-        #expect(c.scheme == "https" && c.host == "aiproxy-test.sammyy.dev" && c.path == "/connect")
+        #expect(c.scheme == "https" && c.host == "dev.intelligram.org" && c.path == "/connect")
         let q = Dictionary(uniqueKeysWithValues: (c.queryItems ?? []).map { ($0.name, $0.value ?? "") })
         #expect(q == ["app": "nurby", "redirect_uri": "nurby://aiproxy", "state": "abc123"])
-        #expect(AIProxy.connectURL(.live, state: "s").host() == "aiproxy.sammyy.dev")
+        #expect(AIProxy.connectURL(.live, state: "s").host() == "intelligram.org")
     }
 
     @Test func statesAreFreshAndLong() {
@@ -36,33 +36,33 @@ struct AIProxyTests {
     }
 
     @Test func callbackParses() throws {
-        let url = URL(string: "nurby://aiproxy?key=sk-aip-123&base_url=https%3A%2F%2Faiproxy-test.sammyy.dev%2Fapi%2Fv1&email=a%2Bb%40example.com&state=s1")!
+        let url = URL(string: "nurby://aiproxy?key=sk-aip-123&base_url=https%3A%2F%2Fdev.intelligram.org%2Fapi%2Fv1&email=a%2Bb%40example.com&state=s1")!
         let account = try AIProxy.parseCallback(url, state: "s1", server: .test)
         #expect(account == AIProxy.Account(key: "sk-aip-123", email: "a+b@example.com",
-                                           baseURL: URL(string: "https://aiproxy-test.sammyy.dev/api/v1")!))
+                                           baseURL: URL(string: "https://dev.intelligram.org/api/v1")!))
     }
 
     @Test func callbackChecksState() {
-        let url = URL(string: "nurby://aiproxy?key=k&base_url=https://aiproxy.sammyy.dev/api/v1&email=e&state=other")!
+        let url = URL(string: "nurby://aiproxy?key=k&base_url=https://intelligram.org/api/v1&email=e&state=other")!
         #expect(throws: AIProxy.SignInError.wrongState) { try AIProxy.parseCallback(url, state: "mine", server: .live) }
-        let none = URL(string: "nurby://aiproxy?key=k&base_url=https://aiproxy.sammyy.dev/api/v1")!
+        let none = URL(string: "nurby://aiproxy?key=k&base_url=https://intelligram.org/api/v1")!
         #expect(throws: AIProxy.SignInError.wrongState) { try AIProxy.parseCallback(none, state: "mine", server: .live) }
         // An empty expected state never matches.
-        let empty = URL(string: "nurby://aiproxy?key=k&base_url=https://aiproxy.sammyy.dev/api/v1&state=")!
+        let empty = URL(string: "nurby://aiproxy?key=k&base_url=https://intelligram.org/api/v1&state=")!
         #expect(throws: AIProxy.SignInError.wrongState) { try AIProxy.parseCallback(empty, state: "", server: .live) }
     }
 
     @Test func callbackRejectsOtherHostsAndMissingKey() {
         // The key must only go to the server signed in to.
-        let live = URL(string: "nurby://aiproxy?key=k&base_url=https://aiproxy.sammyy.dev/api/v1&state=s")!
+        let live = URL(string: "nurby://aiproxy?key=k&base_url=https://intelligram.org/api/v1&state=s")!
         #expect(throws: AIProxy.SignInError.badBaseURL) { try AIProxy.parseCallback(live, state: "s", server: .test) }
         let evil = URL(string: "nurby://aiproxy?key=k&base_url=https://evil.example/api/v1&state=s")!
         #expect(throws: AIProxy.SignInError.badBaseURL) { try AIProxy.parseCallback(evil, state: "s", server: .live) }
-        let http = URL(string: "nurby://aiproxy?key=k&base_url=http://aiproxy.sammyy.dev/api/v1&state=s")!
+        let http = URL(string: "nurby://aiproxy?key=k&base_url=http://intelligram.org/api/v1&state=s")!
         #expect(throws: AIProxy.SignInError.badBaseURL) { try AIProxy.parseCallback(http, state: "s", server: .live) }
-        let noKey = URL(string: "nurby://aiproxy?base_url=https://aiproxy.sammyy.dev/api/v1&state=s")!
+        let noKey = URL(string: "nurby://aiproxy?base_url=https://intelligram.org/api/v1&state=s")!
         #expect(throws: AIProxy.SignInError.missingKey) { try AIProxy.parseCallback(noKey, state: "s", server: .live) }
-        let other = URL(string: "inkyai://aiproxy?key=k&base_url=https://aiproxy.sammyy.dev/api/v1&state=s")!
+        let other = URL(string: "inkyai://aiproxy?key=k&base_url=https://intelligram.org/api/v1&state=s")!
         #expect(throws: AIProxy.SignInError.notCallback) { try AIProxy.parseCallback(other, state: "s", server: .live) }
     }
 
@@ -84,7 +84,7 @@ struct AIProxyTests {
         #expect(AIProxy.Failure(status: 401, detail: nil)?.action == .signIn)
         #expect(AIProxy.Failure(status: 429, detail: nil)?.action == .manageAccount)
         // From what the clients throw: the stream's HTTP error and an in-stream error code.
-        #expect(AIProxy.Failure(Anthropic.APIError(message: "AI Proxy 402: no card", status: 402, detail: "no card")) == .paymentRequired("no card"))
+        #expect(AIProxy.Failure(Anthropic.APIError(message: "Intelligram 402: no card", status: 402, detail: "no card")) == .paymentRequired("no card"))
         #expect(AIProxy.Failure(OpenRouter.APIError(message: "limit", status: 429, detail: "limit")) == .dailyLimit("limit"))
         #expect(AIProxy.Failure(OpenRouter.APIError(message: "OpenRouter returned no answer")) == nil)
         #expect(AIProxy.Failure(URLError(.notConnectedToInternet)) == nil)
@@ -92,7 +92,7 @@ struct AIProxyTests {
 
     @Test func manageRequestKeepsKeyOutOfURL() {
         let req = AIProxy.manageRequest(.live, key: "sk-aip-secret")
-        #expect(req.url?.absoluteString == "https://aiproxy.sammyy.dev/manage")
+        #expect(req.url?.absoluteString == "https://intelligram.org/manage")
         #expect(req.value(forHTTPHeaderField: "Authorization") == "Bearer sk-aip-secret")
     }
 

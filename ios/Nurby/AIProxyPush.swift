@@ -2,9 +2,9 @@ import Observation
 import UIKit
 import UserNotifications
 
-/// AI Proxy's notifications (aiproxy/docs/APP_INTEGRATION.md, "Notifications"): the server pushes when a
+/// Intelligram's notifications (intelligram/docs/APP_INTEGRATION.md, "Notifications"): the server pushes when a
 /// background request finished and the app didn't acknowledge it. This registers the device, asks for
-/// permission the first time a message goes out through AI Proxy, and routes what arrives: a tap opens the
+/// permission the first time a message goes out through Intelligram, and routes what arrives: a tap opens the
 /// chat (`opened`, watched by `RootView`), a delivery in the background saves the reply into the chat's file.
 /// The Mac app is signed ad hoc and can't have push, so it never registers.
 @MainActor @Observable
@@ -43,7 +43,7 @@ final class AIProxyPush: NSObject, UNUserNotificationCenterDelegate {
         #endif
     }
 
-    /// Asks to allow notifications, the first time a message is sent through AI Proxy.
+    /// Asks to allow notifications, the first time a message is sent through Intelligram.
     func askPermission() {
         #if !targetEnvironment(macCatalyst)
         guard !Self.testing else { return }

@@ -14,7 +14,7 @@ struct SettingsView: View {
     @State private var configuring: Provider?
 
     static let cards = [
-        ProviderCardInfo(id: Provider.aiProxy.rawValue, title: "Nurby AI", tagline: "Every model on one bill, no API keys", look: .house),
+        ProviderCardInfo(id: Provider.aiProxy.rawValue, title: "Nurby AI", tagline: "Every model on one bill, no API keys", look: .house, note: "Powered by Intelligram"),
         ProviderCardInfo(id: Provider.openRouter.rawValue, title: "OpenRouter", tagline: "Any tool-calling model, on your own key", look: .routes),
         ProviderCardInfo(id: Provider.anthropic.rawValue, title: "Anthropic", tagline: "Claude, straight from Anthropic", look: .clay),
         ProviderCardInfo(id: Provider.openAI.rawValue, title: "OpenAI", tagline: "GPT models, straight from OpenAI", look: .bloom),
@@ -205,6 +205,7 @@ struct ProviderSettingsSheet: View {
                         Text("Nurby AI").font(.title3.weight(.semibold))
                         if agent.proxyServer == .test { AIProxyTestBadge() }   // only with the `-aiproxyTest` launch argument
                     }
+                    Text("Powered by Intelligram").font(.caption).foregroundStyle(.secondary)
                     Text(agent.proxyAccount.map { agent.proxyStatus?.email ?? $0.email } ?? "Every model, no API keys")
                         .font(.subheadline).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 }
