@@ -288,5 +288,7 @@ On-device model (`OnDeviceAI.swift`, Apple's FoundationModels; same file in Trac
 used by the first save instead of "Design"), and a chat gets a title of a few words after its first answered turn (`AgentSession.nameChat`, saved as `named`). Without the model both fall
 back to what they were. A new design opens on the chat (`AgentSession.opensOnChat` → `StudioView.openOnChat`; the dock's home panel becomes the agent). The composer's model button has no menu: it opens Settings.
 Settings' Nurby AI card is twice the height of the others and lists what it gives (`ProviderCardInfo.points`): supports Nurby's development, one bill for all models, replies come through Intelligram so they are never interrupted.
+Provider cards have no Use button: a tap anywhere on a card (but its buttons) makes it the provider in use; the gear is at the top right on every card, with "In use" to its left; the model button is alone at the bottom left.
+Nurby AI's model list is public (`{host}/api/v1/models` without a key), so it loads and its picker opens before sign-in (the card's button says the model, or "See models"); a model picked while signed out leads on to the sign-in sheet.
 Not yet: arcs in the touch sketcher,
 voice input, a Metal/wgpu viewport, the 60 fps / 50-feature gate on an iPad.

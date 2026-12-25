@@ -12,12 +12,12 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var pickingModel: Provider?
     @State private var configuring: Provider?
+    @State private var pickedSignedOut = false
 
     static let cards = [
         ProviderCardInfo(id: Provider.aiProxy.rawValue, title: "Nurby AI", tagline: "Every model, no API keys", look: .house, note: "Powered by Intelligram",
-                         points: [.init(symbol: "heart.fill", text: "Supports Nurby's development"),
-                                  .init(symbol: "creditcard.fill", text: "One bill for all models"),
-                                  .init(symbol: "arrow.triangle.2.circlepath", text: "Replies come through Intelligram, so they are never interrupted and no message is lost")]),
+                         points: ["Supports Nurby's development", "One bill for all models",
+                                  "Replies come through Intelligram, so they are never interrupted and no message is lost"]),
         ProviderCardInfo(id: Provider.openRouter.rawValue, title: "OpenRouter", tagline: "Any tool-calling model, on your own key", look: .routes),
         ProviderCardInfo(id: Provider.anthropic.rawValue, title: "Anthropic", tagline: "Claude, straight from Anthropic", look: .clay),
         ProviderCardInfo(id: Provider.openAI.rawValue, title: "OpenAI", tagline: "GPT models, straight from OpenAI", look: .bloom),
@@ -32,7 +32,8 @@ struct SettingsView: View {
                                   use: { id in if let p = Provider(rawValue: id) { agent.provider = p } },
                                   pickModel: { id in
                                       guard let p = Provider(rawValue: id) else { return }
-                                      if agent.hasKey(p) { pickingModel = p } else { configuring = p }
+                                      // Nurby AI lists its models before anyone signs in.
+                                      if agent.hasKey(p) || p == .aiProxy { pickingModel = p } else { configuring = p }
                                   },
                                   settings: { id in configuring = Provider(rawValue: id) })
                         .listRowInsets(EdgeInsets())
@@ -40,7 +41,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Agent")
                 } footer: {
-                    Text("The agent runs on the one marked In use. Each keeps its own model and key.")
+                    Text("The agent runs on the one marked In use: tap a card to use it. Each keeps its own model and key.")
                 }
                 #if targetEnvironment(macCatalyst)
                 UpdateSection()
@@ -50,13 +51,16 @@ struct SettingsView: View {
             .toolbar { if !inWindow { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } } }
             // The model's name on the card in use comes from its list.
             .task(id: "\(agent.provider.rawValue)|\(agent.hasKey)") { await agent.loadModels() }
-            .sheet(item: $pickingModel) { ModelPickerSheet(agent: agent, provider: $0) }
+            // A Nurby AI model picked while signed out: on to the sign-in.
+            .sheet(item: $pickingModel, onDismiss: { if pickedSignedOut { pickedSignedOut = false; configuring = .aiProxy } }) { p in
+                ModelPickerSheet(agent: agent, provider: p) { if p == .aiProxy, !agent.hasKey(p) { pickedSignedOut = true } }
+            }
             .sheet(item: $configuring) { ProviderSettingsSheet(agent: agent, provider: $0) }
         }
     }
 
     private func modelName(_ id: String) -> String? {
-        guard let p = Provider(rawValue: id), agent.hasKey(p) else { return nil }
+        guard let p = Provider(rawValue: id), agent.hasKey(p) || p == .aiProxy else { return nil }
         let model = agent.model(for: p)
         if model.isEmpty { return nil }
         if p == agent.provider { return agent.displayName(model) }
@@ -65,7 +69,7 @@ struct SettingsView: View {
 
     private func prompt(_ id: String) -> String {
         guard let p = Provider(rawValue: id) else { return "" }
-        if !agent.hasKey(p) { return p == .aiProxy ? "Sign in" : "Add a key" }
+        if !agent.hasKey(p) { return p == .aiProxy ? "See models" : "Add a key" }
         return "Choose a model"
     }
 }
@@ -74,6 +78,8 @@ struct SettingsView: View {
 struct ModelPickerSheet: View {
     @Bindable var agent: AgentSession
     let provider: Provider
+    /// Called when a model is picked, before the sheet closes.
+    var picked: () -> Void = {}
     @Environment(\.dismiss) private var dismiss
     @State private var search = ""
     /// The models of a provider the agent isn't running on (its own list is `agent.models`).
@@ -92,7 +98,7 @@ struct ModelPickerSheet: View {
                     }
                     if let e = modelError { ErrorCard(text: ErrorText(e)).listRowInsets(EdgeInsets()) }
                     ForEach(filtered) { m in
-                        Button { agent.setModel(m.id, for: provider); dismiss() } label: {
+                        Button { agent.setModel(m.id, for: provider); picked(); dismiss() } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(m.name).foregroundStyle(.primary)
@@ -110,7 +116,8 @@ struct ModelPickerSheet: View {
                 } footer: {
                     switch provider {
                     case .openRouter: Text("Only models that can call tools are listed; the agent needs tools to build geometry. Prices are dollars per million input / output tokens, from OpenRouter.")
-                    case .aiProxy: Text("Only models that can call tools are listed; Claude models are the anthropic/… ones. Prices are dollars per million input / output tokens, from Nurby AI.")
+                    case .aiProxy: Text("Only models that can call tools are listed; Claude models are the anthropic/… ones. Prices are dollars per million input / output tokens, from Nurby AI."
+                                        + (agent.hasKey(.aiProxy) ? "" : " Pick one, then sign in to use it."))
                     case .openAI: Text("OpenAI's list has no prices, so chats on these models show tokens, not dollars.")
                     case .anthropic: Text("Prices are dollars per million input / output tokens, at Anthropic's list rates.")
                     }

@@ -266,7 +266,8 @@ final class AgentSession {
     func loadModels(force: Bool = false) async {
         guard force || models.isEmpty, !loadingModels else { return }
         let p = provider
-        if p != .openRouter && !hasKey(p) { return }
+        // OpenRouter's list is public, and so is Intelligram's: it shows before anyone signs in.
+        if p != .openRouter && p != .aiProxy && !hasKey(p) { return }
         let account = proxyAccount, server = proxyServer
         loadingModels = true
         defer { loadingModels = false }
@@ -289,8 +290,9 @@ final class AgentSession {
         case .openRouter: return try await OpenRouter.toolModels()
         case .openAI: return try await OpenRouter.openAIModels(key: keys[p] ?? "")
         case .aiProxy:
-            guard let account = proxyAccount else { return [] }
-            var list = try await OpenRouter.toolModels(base: account.baseURL, key: account.key, service: "Nurby AI")
+            // Signed out, the server's own list: the same models and prices, with no key.
+            let base = proxyAccount?.baseURL ?? proxyServer.host.appending(path: "api/v1")
+            var list = try await OpenRouter.toolModels(base: base, key: proxyAccount?.key, service: "Nurby AI")
             // The Test server's free model calls no tools, so the list leaves it out: offer it for flow tests.
             if proxyServer == .test && !list.contains(where: { $0.id == AIProxy.echoModel }) {
                 list.insert(ModelInfo(id: AIProxy.echoModel, name: "Nurby AI: Echo (test, free)", acceptsImages: true), at: 0)

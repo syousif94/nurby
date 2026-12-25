@@ -13,12 +13,7 @@ struct ProviderCardInfo: Identifiable, Equatable {
     /// A small line under the title, such as who runs the service behind the app's own AI.
     var note: String? = nil
     /// What the provider gives, a line each. A card with points is twice as tall as the others (the app's own AI).
-    var points: [Point] = []
-
-    struct Point: Equatable {
-        let symbol: String
-        let text: String
-    }
+    var points: [String] = []
 }
 
 /// A provider's moving backdrop (ProviderShaders.metal). Stands still with Reduce Motion.
@@ -51,15 +46,15 @@ struct ProviderBackdrop: View {
 }
 
 /// The providers as cards down the page, each on its own moving backdrop. The one the agent runs on says
-/// "In use"; the others have a Use button. Every card names its model on a button that opens the model
-/// picker, and has a gear for its key or account.
+/// "In use"; a tap on another card makes it the one. Every card names its model on a button that opens the
+/// model picker, and has a gear (top right) for its key or account.
 struct ProviderStack: View {
     let providers: [ProviderCardInfo]
     let active: String
     var tint: (Color, Color) = (.blue, .indigo)
     /// The provider's model by name, or nil while it has none to show.
     let model: (String) -> String?
-    /// What the model button says then ("Sign in", "Add a key", "Choose a model").
+    /// What the model button says then ("See models", "Add a key", "Choose a model").
     let prompt: (String) -> String
     let use: (String) -> Void
     let pickModel: (String) -> Void
@@ -77,11 +72,22 @@ struct ProviderStack: View {
 
     private func card(_ p: ProviderCardInfo) -> some View {
         let on = p.id == active
+        // Room kept at the top right for the gear, and "In use" beside it.
+        let corner: CGFloat = on ? 150 : 58
         return ZStack {
             ProviderBackdrop(look: p.look, tint: tint)
             LinearGradient(colors: [.black.opacity(0.28), .black.opacity(0.05), .black.opacity(0.5)], startPoint: .top, endPoint: .bottom)
         }
         .frame(height: p.points.isEmpty ? height : height * 2)
+        // A tap anywhere on the card (but its buttons) makes it the provider in use.
+        .contentShape(.rect)
+        .onTapGesture { if !on { use(p.id) } }
+        .accessibilityElement()
+        .accessibilityLabel(p.title)
+        .accessibilityValue(on ? "In use" : "")
+        .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
+        .accessibilityHint(on ? "" : "Uses \(p.title)")
+        .accessibilityAction { if !on { use(p.id) } }
         .overlay(alignment: .topLeading) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(p.title).font(.title3.weight(.bold))
@@ -89,59 +95,28 @@ struct ProviderStack: View {
                 Text(p.tagline).font(.footnote).opacity(0.88).lineLimit(2)
                 if !p.points.isEmpty {
                     VStack(alignment: .leading, spacing: 7) {
-                        ForEach(p.points, id: \.text) { point in
-                            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                Image(systemName: point.symbol).font(.caption.weight(.semibold)).frame(width: 18)
-                                    .accessibilityHidden(true)
-                                Text(point.text).font(.footnote.weight(.medium)).fixedSize(horizontal: false, vertical: true)
-                            }
+                        ForEach(p.points, id: \.self) { point in
+                            Text(point).font(.footnote.weight(.medium)).fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     .padding(.top, 12)
-                    .padding(.trailing, -88)   // under the In use / Use button, the lines run the card's width
+                    .padding(.trailing, 16 - corner)   // under the corner's buttons, the lines run the card's width
                 }
             }
             .foregroundStyle(.white)
-            .padding(.leading, 16).padding(.top, 14).padding(.trailing, 104)
+            .padding(.leading, 16).padding(.top, 14).padding(.trailing, corner)
+            .allowsHitTesting(false)
         }
         .overlay(alignment: .topTrailing) {
-            Group {
+            HStack(spacing: 8) {
                 if on {
                     Label("In use", systemImage: "checkmark.circle.fill")
                         .font(.footnote.weight(.semibold)).foregroundStyle(.black)
-                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .padding(.horizontal, 10).frame(height: 34)
                         .background(.white, in: .capsule)
-                } else {
-                    Button { use(p.id) } label: {
-                        Text("Use").font(.footnote.weight(.semibold)).foregroundStyle(.white)
-                            .padding(.horizontal, 14).padding(.vertical, 6)
-                            .background(.white.opacity(0.22), in: .capsule)
-                            .overlay(Capsule().strokeBorder(.white.opacity(0.35)))
-                            .contentShape(.capsule)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Use \(p.title)")
+                        .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                        .accessibilityHidden(true)
                 }
-            }
-            .padding(12)
-        }
-        .overlay(alignment: .bottom) {
-            HStack(spacing: 8) {
-                Button { pickModel(p.id) } label: {
-                    HStack(spacing: 6) {
-                        Text(model(p.id) ?? prompt(p.id)).lineLimit(1).truncationMode(.middle)
-                        Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.bold)).opacity(0.8)
-                    }
-                    .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
-                    .padding(.horizontal, 12).frame(height: 34)
-                    .background(.black.opacity(0.28), in: .capsule)
-                    .overlay(Capsule().strokeBorder(.white.opacity(0.3)))
-                    .contentShape(.capsule)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(p.title) model")
-                .accessibilityValue(model(p.id) ?? prompt(p.id))
-                Spacer(minLength: 8)
                 Button { settings(p.id) } label: {
                     Image(systemName: "gearshape.fill")
                         .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
@@ -155,10 +130,28 @@ struct ProviderStack: View {
             }
             .padding(12)
         }
+        .overlay(alignment: .bottomLeading) {
+            Button { pickModel(p.id) } label: {
+                HStack(spacing: 6) {
+                    Text(model(p.id) ?? prompt(p.id)).lineLimit(1).truncationMode(.middle)
+                    Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.bold)).opacity(0.8)
+                }
+                .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                .padding(.horizontal, 12).frame(height: 34)
+                .background(.black.opacity(0.28), in: .capsule)
+                .overlay(Capsule().strokeBorder(.white.opacity(0.3)))
+                .contentShape(.capsule)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(p.title) model")
+            .accessibilityValue(model(p.id) ?? prompt(p.id))
+            .padding(12)
+        }
         .clipShape(.rect(cornerRadius: radius, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: radius, style: .continuous)
                 .strokeBorder(.white.opacity(on ? 0.9 : 0.14), lineWidth: on ? 2 : 1)
+                .allowsHitTesting(false)
         }
         .animation(.snappy, value: on)
     }
