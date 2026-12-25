@@ -16,9 +16,9 @@ struct SettingsView: View {
 
     static let cards = [
         ProviderCardInfo(id: Provider.aiProxy.rawValue, title: "Nurby AI", tagline: "Every model, no API keys", look: .house, note: "Powered by Intelligram",
-                         points: ["Choose Nurby AI to support Nurby's development.",
-                                  "Intelligram provides a single bill for every model across multiple apps. Log in with your email.",
-                                  "Intelligram proxies your AI requests, so you get detailed logs and requests can complete in the background, unlike all the other API providers."]),
+                         points: ["One bill for every model in multiple apps",
+                                  "Login with just your email",
+                                  "Requests can finish streaming in the background"]),
         ProviderCardInfo(id: Provider.openRouter.rawValue, title: "OpenRouter", tagline: "Any tool-calling model, on your own key", look: .routes),
         ProviderCardInfo(id: Provider.anthropic.rawValue, title: "Anthropic", tagline: "Claude, straight from Anthropic", look: .clay),
         ProviderCardInfo(id: Provider.openAI.rawValue, title: "OpenAI", tagline: "GPT models, straight from OpenAI", look: .bloom),

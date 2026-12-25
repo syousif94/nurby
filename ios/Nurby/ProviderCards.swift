@@ -12,7 +12,7 @@ struct ProviderCardInfo: Identifiable, Equatable {
     let look: Look
     /// A small line under the title, such as who runs the service behind the app's own AI.
     var note: String? = nil
-    /// What the provider gives, a line each. A card with points is twice as tall as the others (the app's own AI).
+    /// What the provider gives: short bullet points, a line each. A card with points is twice as tall as the others (the app's own AI).
     var points: [String] = []
 }
 
@@ -96,9 +96,13 @@ struct ProviderStack: View {
                 if let note = p.note { Text(note).font(.caption2.weight(.semibold)).opacity(0.8).padding(.bottom, 2) }
                 Text(p.tagline).font(.footnote).opacity(0.88).lineLimit(2)
                 if !p.points.isEmpty {
-                    VStack(alignment: .leading, spacing: 7) {
+                    VStack(alignment: .leading, spacing: 5) {
                         ForEach(p.points, id: \.self) { point in
-                            Text(point).font(.footnote.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+                            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                                Text("•").accessibilityHidden(true)
+                                Text(point).fixedSize(horizontal: false, vertical: true)
+                            }
+                            .font(.footnote.weight(.medium))
                         }
                     }
                     .padding(.top, 12)
