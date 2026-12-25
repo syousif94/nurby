@@ -45,9 +45,9 @@ struct ProviderBackdrop: View {
     }
 }
 
-/// The providers as cards down the page, each on its own moving backdrop. The one the agent runs on says
-/// "In use"; a tap on another card makes it the one. Every card names its model on a button that opens the
-/// model picker, and has a gear (top right) for its key or account.
+/// The providers as cards down the page, each on its own moving backdrop. The one the agent runs on has a
+/// bright green border; a tap on another card makes it the one. Every card names its model on a button
+/// (bottom right) that opens the model picker, and has a gear (top right) for its key or account.
 struct ProviderStack: View {
     let providers: [ProviderCardInfo]
     let active: String
@@ -61,6 +61,8 @@ struct ProviderStack: View {
     let settings: (String) -> Void
 
     private let radius: CGFloat = 22
+    /// The border of the card in use: a bright green.
+    private static let inUse = Color(red: 0.2, green: 0.95, blue: 0.4)
     /// A card's height; one with points is twice this.
     private let height: CGFloat = 136
 
@@ -72,8 +74,8 @@ struct ProviderStack: View {
 
     private func card(_ p: ProviderCardInfo) -> some View {
         let on = p.id == active
-        // Room kept at the top right for the gear, and "In use" beside it.
-        let corner: CGFloat = on ? 150 : 58
+        // Room kept at the top right for the gear.
+        let corner: CGFloat = 58
         return ZStack {
             ProviderBackdrop(look: p.look, tint: tint)
             LinearGradient(colors: [.black.opacity(0.28), .black.opacity(0.05), .black.opacity(0.5)], startPoint: .top, endPoint: .bottom)
@@ -108,29 +110,19 @@ struct ProviderStack: View {
             .allowsHitTesting(false)
         }
         .overlay(alignment: .topTrailing) {
-            HStack(spacing: 8) {
-                if on {
-                    Label("In use", systemImage: "checkmark.circle.fill")
-                        .font(.footnote.weight(.semibold)).foregroundStyle(.black)
-                        .padding(.horizontal, 10).frame(height: 34)
-                        .background(.white, in: .capsule)
-                        .transition(.opacity.combined(with: .scale(scale: 0.9)))
-                        .accessibilityHidden(true)
-                }
-                Button { settings(p.id) } label: {
-                    Image(systemName: "gearshape.fill")
-                        .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
-                        .frame(width: 34, height: 34)
-                        .background(.black.opacity(0.28), in: .circle)
-                        .overlay(Circle().strokeBorder(.white.opacity(0.3)))
-                        .contentShape(.circle)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(p.title) settings")
+            Button { settings(p.id) } label: {
+                Image(systemName: "gearshape.fill")
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                    .frame(width: 34, height: 34)
+                    .background(.black.opacity(0.28), in: .circle)
+                    .overlay(Circle().strokeBorder(.white.opacity(0.3)))
+                    .contentShape(.circle)
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(p.title) settings")
             .padding(12)
         }
-        .overlay(alignment: .bottomLeading) {
+        .overlay(alignment: .bottomTrailing) {
             Button { pickModel(p.id) } label: {
                 HStack(spacing: 6) {
                     Text(model(p.id) ?? prompt(p.id)).lineLimit(1).truncationMode(.middle)
@@ -150,7 +142,7 @@ struct ProviderStack: View {
         .clipShape(.rect(cornerRadius: radius, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .strokeBorder(.white.opacity(on ? 0.9 : 0.14), lineWidth: on ? 2 : 1)
+                .strokeBorder(on ? Self.inUse : .white.opacity(0.14), lineWidth: on ? 3 : 1)
                 .allowsHitTesting(false)
         }
         .animation(.snappy, value: on)
