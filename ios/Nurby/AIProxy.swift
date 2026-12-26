@@ -94,6 +94,26 @@ enum AIProxy {
         return Account(key: key, email: value("email") ?? "", baseURL: base)
     }
 
+    // MARK: Sign-in code
+
+    /// The code in `nurby://signin?code=123456`, which the "Open Nurby" button of the sign-in email opens.
+    /// Nil for anything else (the key callback is `nurby://aiproxy`, read by `parseCallback` alone).
+    static func signInCode(_ url: URL) -> String? {
+        guard url.scheme?.lowercased() == scheme, url.host()?.lowercased() == "signin",
+              let code = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "code" })?.value,
+              code.count == 6, code.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+        return code
+    }
+
+    /// The email's button brought Nurby forward with the code. The sign-in sheet that asked for it is still
+    /// open and is the browser's, so the code can't be typed there from here: it goes on the clipboard to paste.
+    @discardableResult
+    static func receiveSignInCode(_ url: URL) -> Bool {
+        guard let code = signInCode(url) else { return false }
+        UIPasteboard.general.string = code
+        return true
+    }
+
     // MARK: Recommended models
 
     /// `GET {base_url}/apps/nurby/models` (no key): the agent models the server's admin recommends, in their

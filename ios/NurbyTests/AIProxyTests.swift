@@ -69,6 +69,19 @@ struct AIProxyTests {
                                            baseURL: URL(string: "https://dev.intelligram.org/api/v1")!))
     }
 
+    @Test func signInCodeFromTheEmailLink() {
+        #expect(AIProxy.signInCode(URL(string: "nurby://signin?code=012345")!) == "012345")
+        // Not a code, another app's link, and the key callback (never read as a code).
+        for bad in ["nurby://signin?code=12345", "nurby://signin?code=1234567", "nurby://signin?code=12a456", "nurby://signin",
+                    "traces://signin?code=123456", "nurby://aiproxy?code=123456", "https://intelligram.org/open?app=nurby&code=123456"] {
+            #expect(AIProxy.signInCode(URL(string: bad)!) == nil)
+        }
+        // And a sign-in link is never a key callback.
+        #expect(throws: AIProxy.SignInError.notCallback) {
+            try AIProxy.parseCallback(URL(string: "nurby://signin?code=123456&key=k&state=s")!, state: "s", server: .live)
+        }
+    }
+
     @Test func callbackChecksState() {
         let url = URL(string: "nurby://aiproxy?key=k&base_url=https://intelligram.org/api/v1&email=e&state=other")!
         #expect(throws: AIProxy.SignInError.wrongState) { try AIProxy.parseCallback(url, state: "mine", server: .live) }

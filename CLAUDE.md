@@ -202,6 +202,8 @@ Manage account (`AIProxyManageView`: `/manage` in a WKWebView with a Bearer head
 close) and Sign out (deletes the key). Errors: 401 signs out (error row with "Sign in"), 402 / 429 show the message with "Manage account"
 (`Entry.action`). Settings › Developer › "Intelligram server: Live / Test" (TEST badge by the provider); Test offers the free `aiproxy/echo`
 model (no tools: the agent just shows its reply). Unit tests: `NurbyTests` (Swift Testing, `xcodebuild test -scheme Nurby`).
+The sign-in email's "Open Nurby" button opens `nurby://signin?code=123456` (scheme registered in both Info plists): `AIProxy.receiveSignInCode`
+(from `ContentView`'s `onOpenURL`) puts the code on the clipboard, to paste into the sign-in sheet that is still open.
 Intelligram background requests (`AIProxyJobs.swift`, `AIProxyPush.swift`; contract's "Background requests"): every model call sent through
 Intelligram (never the Claude API or the user's own OpenRouter key) carries `X-AIProxy-Background: 1`, `-Title` (design name, else the chat's first
 line, percent-encoded) and `-Ref` (the chat id), so the server finishes it without the app. Each step first saves the chat (the history up to

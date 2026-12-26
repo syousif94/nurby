@@ -181,6 +181,8 @@ struct RootView: View {
         .onDisappear { OpenWindows.shared.set(nil, for: windowID) }
         // A DXF or DWG opened from Finder or Files ("Open With Nurby").
         .onOpenURL { url in
+            // "Open Nurby" in the sign-in email: the code goes on the clipboard for the sign-in sheet.
+            if AIProxy.receiveSignInCode(url) { return }
             guard url.isFileURL, DrawingDocument.isDrawing(url) else { return }
             Task {
                 do {
