@@ -21,6 +21,33 @@ struct AIProxyTests {
         #expect(thinking == "Sizing the part." && reply.text == "Done.")
     }
 
+    /// The server's recommended models: the first one that is listed is the default, until the user picks.
+    @MainActor @Test func recommendedModels() throws {
+        let body = Data(#"{"data":{"app":"nurby","models":{"agent":["x/gone","openai/gpt-5.5","anthropic/claude-opus-5.5"]}}}"#.utf8)
+        let rec = try AIProxy.parseRecommended(body)
+        #expect(rec == ["x/gone", "openai/gpt-5.5", "anthropic/claude-opus-5.5"])
+        #expect(try AIProxy.parseRecommended(Data(#"{"data":{"app":"nurby","models":{}}}"#.utf8)).isEmpty)
+        #expect(throws: (any Error).self) { try AIProxy.parseRecommended(Data("{}".utf8)) }
+
+        let list = ["anthropic/claude-opus-5.5", "anthropic/claude-sonnet-5.5", "openai/gpt-5.5"].map { ModelInfo(id: $0, name: $0, acceptsImages: true) }
+        // A recommended model the server doesn't list is skipped; none usable means the built-in default.
+        #expect(AgentSession.defaultModel(list, .aiProxy, recommended: rec) == "openai/gpt-5.5")
+        #expect(AgentSession.defaultModel(list, .aiProxy, recommended: ["x/gone"]) == "anthropic/claude-sonnet-5.5")
+        #expect(AgentSession.defaultModel(list, .aiProxy) == "anthropic/claude-sonnet-5.5")
+        #expect(AgentSession.defaultModel(list, .openRouter, recommended: rec) == "anthropic/claude-sonnet-5.5")
+
+        let use = { (current: String, rec: [String], picked: Bool) in AgentSession.modelToUse(current, list, .aiProxy, recommended: rec, picked: picked) }
+        #expect(use("", rec, false) == "openai/gpt-5.5")
+        // Not picked by the user: it follows the admin's default. Picked: it stays.
+        #expect(use("anthropic/claude-sonnet-5.5", rec, false) == "openai/gpt-5.5")
+        #expect(use("anthropic/claude-sonnet-5.5", rec, true) == "anthropic/claude-sonnet-5.5")
+        // Nothing recommended: whatever is there stays.
+        #expect(use("anthropic/claude-opus-5.5", [], false) == "anthropic/claude-opus-5.5")
+        // A picked model that is gone gives way to the default.
+        #expect(use("x/old", rec, true) == "openai/gpt-5.5")
+        #expect(AgentSession.modelToUse("anthropic/claude-sonnet-5.5", list, .openRouter, recommended: rec) == "anthropic/claude-sonnet-5.5")
+    }
+
     @Test func connectURL() throws {
         let url = AIProxy.connectURL(.test, state: "abc123")
         let c = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))

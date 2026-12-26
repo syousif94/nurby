@@ -115,6 +115,7 @@ final class AgentSession {
             guard proxyServer != oldValue else { return }
             AIProxy.Server.current = proxyServer
             proxyAccount = AIProxy.account(proxyServer)
+            recommended = AIProxy.savedRecommended(proxyServer)
             proxyStatus = nil
             proxyStatusError = nil
             if provider == .aiProxy { models = []; modelError = nil }
@@ -198,6 +199,12 @@ final class AgentSession {
     }
     /// A provider's model, whether or not the agent runs on it.
     func model(for p: Provider) -> String { chosen[p] ?? "" }
+    /// The user's own choice of model (Settings). On Intelligram it stays put from then on; until then the
+    /// model follows the server's recommended default.
+    func pickModel(_ id: String, for p: Provider) {
+        if p == .aiProxy { pickedProxyModel = true }
+        setModel(id, for: p)
+    }
     func setModel(_ id: String, for p: Provider) {
         chosen[p] = id
         UserDefaults.standard.set(id, forKey: AgentSession.defaultsKey("model", p))
@@ -237,6 +244,8 @@ final class AgentSession {
         let p = Provider(rawValue: UserDefaults.standard.string(forKey: "provider") ?? "") ?? .aiProxy
         if p != provider { provider = p }
         if AIProxy.Server.current != proxyServer { proxyServer = AIProxy.Server.current }
+        let saved = AIProxy.savedRecommended(proxyServer)
+        if saved != recommended { recommended = saved }
         let account = AIProxy.account(proxyServer)
         if account != proxyAccount {
             proxyAccount = account
@@ -262,6 +271,21 @@ final class AgentSession {
     private(set) var models: [ModelInfo] = []
     private(set) var modelError: String?
     private var loadingModels = false
+    /// The models Intelligram's admin recommends for Nurby, in order (`AIProxy.recommendedModels`).
+    private(set) var recommended = AIProxy.savedRecommended(.current)
+    /// Whether the Intelligram model is one the user chose in Settings, rather than the default.
+    private var pickedProxyModel: Bool {
+        get { UserDefaults.standard.bool(forKey: "modelPicked.aiProxy") }
+        set { UserDefaults.standard.set(newValue, forKey: "modelPicked.aiProxy") }
+    }
+
+    /// Asks the server for its recommended models. A failure keeps the last answer.
+    private func loadRecommended() async {
+        let server = proxyServer
+        guard let list = try? await AIProxy.recommendedModels(base: server.host.appending(path: "api/v1")) else { return }
+        AIProxy.saveRecommended(list, for: server)
+        if server == proxyServer { recommended = list }
+    }
 
     func loadModels(force: Bool = false) async {
         guard force || models.isEmpty, !loadingModels else { return }
@@ -272,11 +296,17 @@ final class AgentSession {
         loadingModels = true
         defer { loadingModels = false }
         do {
+            async let asked: Void = p == .aiProxy ? loadRecommended() : ()
             let list = try await listModels(for: p)
+            await asked
             guard p == provider, p != .aiProxy || (server == proxyServer && account == proxyAccount) else { return }
             models = list
             modelError = nil
-            if model.isEmpty || (!list.isEmpty && !list.contains(where: { $0.id == model })) { model = Self.defaultModel(list, p) ?? "" }
+            let wanted = Self.modelToUse(model, list, p, recommended: recommended, picked: p == .aiProxy && pickedProxyModel)
+            if wanted != model {
+                if p == .aiProxy { pickedProxyModel = false }
+                model = wanted
+            }
         } catch {
             if p == .aiProxy, AIProxy.Failure(error) == .signedOut, account == proxyAccount { proxySignOut(); return }
             if p == provider { modelError = "Couldn't load models: \(error.localizedDescription)" }
@@ -304,13 +334,28 @@ final class AgentSession {
     /// Gives a provider a model when it has none (Settings, once its key is saved or it is signed in).
     func chooseDefaultModel(for p: Provider) async {
         if p == provider { await loadModels(force: true); return }
-        guard model(for: p).isEmpty, let list = try? await listModels(for: p), let first = Self.defaultModel(list, p) else { return }
-        setModel(first, for: p)
+        if p == .aiProxy { await loadRecommended() }
+        guard let list = try? await listModels(for: p) else { return }
+        let wanted = Self.modelToUse(model(for: p), list, p, recommended: recommended, picked: p == .aiProxy && pickedProxyModel)
+        guard wanted != model(for: p) else { return }
+        if p == .aiProxy { pickedProxyModel = false }
+        setModel(wanted, for: p)
     }
 
-    /// A strong default: Claude Opus 5.5 on the Claude API; on OpenRouter the newest Claude Sonnet,
-    /// else Claude Opus, else the first listed.
-    static func defaultModel(_ models: [ModelInfo], _ p: Provider) -> String? {
+    /// The model a provider should run on once its list has loaded: the current one, unless there is none or
+    /// it is no longer listed. On Intelligram a model the user didn't pick follows the recommended default.
+    static func modelToUse(_ current: String, _ models: [ModelInfo], _ p: Provider, recommended: [String] = [], picked: Bool = false) -> String {
+        if current.isEmpty || (!models.isEmpty && !models.contains { $0.id == current }) {
+            return defaultModel(models, p, recommended: recommended) ?? ""
+        }
+        if p == .aiProxy, !picked, let first = recommended.first(where: { id in models.contains { $0.id == id } }) { return first }
+        return current
+    }
+
+    /// A strong default: Claude Opus 5.5 on the Claude API; on Intelligram the first recommended model that
+    /// is listed; otherwise, and on OpenRouter, the newest Claude Sonnet, else Claude Opus, else the first listed.
+    static func defaultModel(_ models: [ModelInfo], _ p: Provider, recommended: [String] = []) -> String? {
+        if p == .aiProxy, let first = recommended.first(where: { id in models.contains { $0.id == id } }) { return first }
         if p == .anthropic {
             return ["claude-opus-5-5", "claude-sonnet-5-5"].first { id in models.contains { $0.id == id } } ?? models.first?.id
         }
@@ -340,6 +385,10 @@ final class AgentSession {
         if provider == .openAI { return Array(models.prefix(4).map(\.id)) }
         let wanted = ["anthropic/claude-sonnet", "anthropic/claude-opus", "openai/gpt-5", "google/gemini-3"]
         var out: [String] = provider == .aiProxy && proxyServer == .test ? [AIProxy.echoModel] : []
+        // Intelligram's recommended models come first, in the admin's order.
+        if provider == .aiProxy {
+            for id in recommended where !out.contains(id) && models.contains(where: { $0.id == id }) { out.append(id) }
+        }
         for prefix in wanted {
             if let m = models.map(\.id).filter({ $0.hasPrefix(prefix) && !$0.contains(":") }).sorted(by: >).first, !out.contains(m) { out.append(m) }
         }

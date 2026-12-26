@@ -94,6 +94,30 @@ enum AIProxy {
         return Account(key: key, email: value("email") ?? "", baseURL: base)
     }
 
+    // MARK: Recommended models
+
+    /// `GET {base_url}/apps/nurby/models` (no key): the agent models the server's admin recommends, in their
+    /// order. The first one the server lists is the default for anyone who hasn't chosen a model; an empty
+    /// list leaves the choice to the app.
+    static func recommendedModels(base: URL, session: URLSession = .shared) async throws -> [String] {
+        let (data, resp) = try await session.data(from: base.appending(path: "apps/\(app)/models"))
+        guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+        return try parseRecommended(data)
+    }
+
+    static func parseRecommended(_ data: Data) throws -> [String] {
+        struct Body: Decodable { struct D: Decodable { let models: [String: [String]] }; let data: D }
+        return try JSONDecoder().decode(Body.self, from: data).data.models["agent"] ?? []
+    }
+
+    /// The last answer from each server, for when it can't be reached.
+    static func savedRecommended(_ server: Server) -> [String] {
+        UserDefaults.standard.stringArray(forKey: "aiproxyRecommended.\(server.rawValue)") ?? []
+    }
+    static func saveRecommended(_ models: [String], for server: Server) {
+        UserDefaults.standard.set(models, forKey: "aiproxyRecommended.\(server.rawValue)")
+    }
+
     // MARK: Account status
 
     /// `GET {base_url}/key`: who is signed in and what they have spent.

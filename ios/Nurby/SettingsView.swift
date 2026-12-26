@@ -133,7 +133,7 @@ struct ModelPickerSheet: View {
                     }
                     if let e = modelError { ErrorCard(text: ErrorText(e)).listRowInsets(EdgeInsets()) }
                     ForEach(filtered) { m in
-                        Button { agent.setModel(m.id, for: provider); picked(); dismiss() } label: {
+                        Button { agent.pickModel(m.id, for: provider); picked(); dismiss() } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(m.name).foregroundStyle(.primary)

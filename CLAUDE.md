@@ -292,3 +292,4 @@ Provider cards have no Use button: a tap anywhere on a card (but its buttons) ma
 Nurby AI's model list is public (`{host}/api/v1/models` without a key), so it loads and its picker opens before sign-in (the card's button says the model, or "See models"); a model picked while signed out leads on to the sign-in sheet.
 Not yet: arcs in the touch sketcher,
 voice input, a Metal/wgpu viewport, the 60 fps / 50-feature gate on an iPad.
+Intelligram's recommended models (contract's "Recommended models"; set on the server's /admin/models): `GET {base_url}/apps/nurby/models` is read whenever Intelligram's model list loads and kept per server. The first recommended model the server lists is the default, and the model follows it until the user picks one themselves (`AgentSession.modelToUse`, `pickModel`, `modelPicked.aiProxy` in defaults); with none recommended the app picks as before. Recommended models come first in the model list.
