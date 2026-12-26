@@ -47,7 +47,8 @@ struct ProviderBackdrop: View {
 
 /// The providers as cards down the page, each on its own moving backdrop. The one the agent runs on has a
 /// bright blue ring around it; a tap on another card makes it the one. Every card names its model on a button
-/// (bottom right) that opens the model picker, and has a gear (top right) for its key or account.
+/// (bottom right) that opens the model picker, and has a gear (top right) for its key or account. A provider
+/// that is signed in to in the browser has a Sign In button there instead, until someone is signed in.
 struct ProviderStack: View {
     let providers: [ProviderCardInfo]
     let active: String
@@ -59,6 +60,12 @@ struct ProviderStack: View {
     let use: (String) -> Void
     let pickModel: (String) -> Void
     let settings: (String) -> Void
+    /// Whether the provider is one to sign in to and nobody is signed in: Sign In takes the gear's place.
+    var needsSignIn: (String) -> Bool = { _ in false }
+    /// Opens the sign-in in the browser.
+    var signIn: (String) -> Void = { _ in }
+    /// While the browser is open on a sign-in.
+    var signingIn = false
 
     private let radius: CGFloat = 22
     /// The ring around the card in use: a bright blue.
@@ -77,8 +84,9 @@ struct ProviderStack: View {
 
     private func card(_ p: ProviderCardInfo) -> some View {
         let on = p.id == active
-        // Room kept at the top right for the gear.
-        let corner: CGFloat = 58
+        let signedOut = needsSignIn(p.id)
+        // Room kept at the top right for the gear, or for Sign In.
+        let corner: CGFloat = signedOut ? 112 : 58
         return ZStack {
             ProviderBackdrop(look: p.look, tint: tint)
             LinearGradient(colors: [.black.opacity(0.28), .black.opacity(0.05), .black.opacity(0.5)], startPoint: .top, endPoint: .bottom)
@@ -117,16 +125,33 @@ struct ProviderStack: View {
             .allowsHitTesting(false)
         }
         .overlay(alignment: .topTrailing) {
-            Button { settings(p.id) } label: {
-                Image(systemName: "gearshape.fill")
-                    .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
-                    .frame(width: 34, height: 34)
-                    .background(.black.opacity(0.28), in: .circle)
-                    .overlay(Circle().strokeBorder(.white.opacity(0.3)))
-                    .contentShape(.circle)
+            Group {
+                if signedOut {
+                    Button { signIn(p.id) } label: {
+                        HStack(spacing: 6) {
+                            if signingIn { ProgressView().controlSize(.small).tint(.black) }
+                            Text("Sign In")
+                        }
+                        .font(.subheadline.weight(.bold)).foregroundStyle(.black)
+                        .padding(.horizontal, 14).frame(height: 34)
+                        .background(.white, in: .capsule)
+                        .contentShape(.capsule)
+                    }
+                    .disabled(signingIn)
+                    .accessibilityLabel("Sign in to \(p.title)")
+                } else {
+                    Button { settings(p.id) } label: {
+                        Image(systemName: "gearshape.fill")
+                            .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                            .frame(width: 34, height: 34)
+                            .background(.black.opacity(0.28), in: .circle)
+                            .overlay(Circle().strokeBorder(.white.opacity(0.3)))
+                            .contentShape(.circle)
+                    }
+                    .accessibilityLabel("\(p.title) settings")
+                }
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(p.title) settings")
             .padding(12)
         }
         .overlay(alignment: .bottomTrailing) {

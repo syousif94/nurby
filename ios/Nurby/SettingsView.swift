@@ -3,7 +3,8 @@ import SwiftUI
 
 /// Where the agent runs: the providers as cards down the page (`ProviderStack`), the one in use marked.
 /// A card's model button opens the model picker (`ModelPickerSheet`), its gear the key or Nurby AI
-/// account (`ProviderSettingsSheet`). A sheet on iPhone and iPad; on the Mac it fills its own window
+/// account (`ProviderSettingsSheet`). Signed out, Nurby AI's card has Sign In where the gear is: it opens
+/// the browser on the sign-in straight away. A sheet on iPhone and iPad; on the Mac it fills its own window
 /// (`SettingsWindow`).
 struct SettingsView: View {
     @Bindable var agent: AgentSession
@@ -13,6 +14,9 @@ struct SettingsView: View {
     @State private var pickingModel: Provider?
     @State private var configuring: Provider?
     @State private var pickedSignedOut = false
+    @Environment(\.webAuthenticationSession) private var webAuth
+    @State private var signingIn = false
+    @State private var signInError: String?
 
     static let cards = [
         ProviderCardInfo(id: Provider.aiProxy.rawValue, title: "Nurby AI", tagline: "Every model, no API keys", look: .house, note: "Powered by Intelligram",
@@ -36,13 +40,18 @@ struct SettingsView: View {
                                       // Nurby AI lists its models before anyone signs in.
                                       if agent.hasKey(p) || p == .aiProxy { pickingModel = p } else { configuring = p }
                                   },
-                                  settings: { id in configuring = Provider(rawValue: id) })
+                                  settings: { id in configuring = Provider(rawValue: id) },
+                                  needsSignIn: { id in id == Provider.aiProxy.rawValue && agent.proxyAccount == nil },
+                                  signIn: { _ in signIn() }, signingIn: signingIn)
                         .listRowInsets(EdgeInsets())
                         .listRowBackground(Color.clear)
                 } header: {
                     Text("Agent")
                 } footer: {
                     Text("The agent runs on the one with the blue ring: tap a card to use it. Each keeps its own model and key.")
+                }
+                if let signInError {
+                    Section { ErrorCard(text: .init(title: "Couldn't sign in", detail: ErrorText.clean(signInError))).listRowInsets(EdgeInsets()) }
                 }
                 #if targetEnvironment(macCatalyst)
                 UpdateSection()
@@ -53,10 +62,35 @@ struct SettingsView: View {
             // The model's name on the card in use comes from its list.
             .task(id: "\(agent.provider.rawValue)|\(agent.hasKey)") { await agent.loadModels() }
             // A Nurby AI model picked while signed out: on to the sign-in.
-            .sheet(item: $pickingModel, onDismiss: { if pickedSignedOut { pickedSignedOut = false; configuring = .aiProxy } }) { p in
+            .sheet(item: $pickingModel, onDismiss: { if pickedSignedOut { pickedSignedOut = false; signIn() } }) { p in
                 ModelPickerSheet(agent: agent, provider: p) { if p == .aiProxy, !agent.hasKey(p) { pickedSignedOut = true } }
             }
             .sheet(item: $configuring) { ProviderSettingsSheet(agent: agent, provider: $0) }
+        }
+    }
+
+    /// Opens Nurby AI's sign-in in the system's browser sheet (an `ASWebAuthenticationSession` on the shared
+    /// browser session, so the browser's saved email addresses and cards fill in as they do in Safari).
+    private func signIn() {
+        guard !signingIn else { return }
+        let server = agent.proxyServer
+        let state = AIProxy.newState()
+        signingIn = true
+        signInError = nil
+        Task {
+            defer { signingIn = false }
+            do {
+                let url = try await webAuth.authenticate(using: AIProxy.connectURL(server, state: state),
+                                                         callbackURLScheme: AIProxy.scheme, preferredBrowserSession: .shared)
+                let account = try AIProxy.parseCallback(url, state: state, server: server)
+                guard server == agent.proxyServer else { return }
+                agent.proxySignedIn(account)
+                await agent.chooseDefaultModel(for: .aiProxy)
+            } catch let e as ASWebAuthenticationSessionError where e.code == .canceledLogin {
+                // Closed by the user: nothing to say.
+            } catch {
+                signInError = error.localizedDescription
+            }
         }
     }
 
@@ -114,17 +148,9 @@ struct ModelPickerSheet: View {
                         }
                         .buttonStyle(.plain)
                     }
-                } footer: {
-                    switch provider {
-                    case .openRouter: Text("Only models that can call tools are listed; the agent needs tools to build geometry. Prices are dollars per million input / output tokens, from OpenRouter.")
-                    case .aiProxy: Text("Only models that can call tools are listed; Claude models are the anthropic/… ones. Prices are dollars per million input / output tokens, from Nurby AI."
-                                        + (agent.hasKey(.aiProxy) ? "" : " Pick one, then sign in to use it."))
-                    case .openAI: Text("OpenAI's list has no prices, so chats on these models show tokens, not dollars.")
-                    case .anthropic: Text("Prices are dollars per million input / output tokens, at Anthropic's list rates.")
-                    }
                 }
             }
-            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search models")
+            .safeAreaInset(edge: .bottom, spacing: 0) { FloatingSearch(text: $search, prompt: "Search models") }
             .navigationTitle("\(provider.title) model")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
@@ -150,14 +176,11 @@ struct ModelPickerSheet: View {
     }
 }
 
-/// One provider's settings: its API key (Keychain), or for Nurby AI the sign-in and account.
+/// One provider's settings: its API key (Keychain), or for Nurby AI the account (signing in is on its card).
 struct ProviderSettingsSheet: View {
     @Bindable var agent: AgentSession
     let provider: Provider
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.webAuthenticationSession) private var webAuth
-    @State private var signingIn = false
-    @State private var signInError: String?
     @State private var managing = false
     @State private var key = ""
     @State private var status: String?
@@ -200,14 +223,15 @@ struct ProviderSettingsSheet: View {
                 }
                 if provider == .aiProxy { await agent.refreshProxyStatus() }
             }
+            // Signed out (here, or the key was revoked): back to the card, which has Sign In.
+            .onChange(of: agent.proxyAccount == nil) { _, out in if out, provider == .aiProxy { dismiss() } }
             .sheet(isPresented: $managing, onDismiss: { Task { await agent.refreshProxyStatus() } }) {
                 if let key = agent.proxyAccount?.key { AIProxyManageView(server: agent.proxyServer, key: key) }
             }
         }
     }
 
-    /// Nurby AI: what it is and Sign in, or the account with today's spend against the limit, Manage account
-    /// and Sign out.
+    /// Nurby AI's account: today's spend against the limit, Manage account and Sign out.
     @ViewBuilder private var proxyAccount: some View {
         Section {
             HStack(spacing: 12) {
@@ -250,51 +274,9 @@ struct ProviderSettingsSheet: View {
                         .buttonStyle(.borderless)
                 }
                 .padding(.vertical, 2)
-            } else {
-                VStack(alignment: .leading, spacing: 9) {
-                    AIProxyPerk(symbol: "square.stack.3d.up.fill", text: "Claude, GPT, Gemini and the rest, on one bill")
-                    AIProxyPerk(symbol: "creditcard.fill", text: "Pay for what you use, up to a daily limit you set")
-                    AIProxyPerk(symbol: "bell.badge.fill", text: "Keeps working when you leave, and tells you when it is done")
-                    AIProxyPerk(symbol: "globe", text: "Searches the web")
-                }
-                .padding(.vertical, 4)
-                Button(action: signIn) {
-                    HStack(spacing: 8) {
-                        if signingIn { ProgressView() } else { Image(systemName: "envelope.fill") }
-                        Text("Sign in with email").fontWeight(.semibold)
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent).controlSize(.large)
-                .disabled(signingIn)
-                if let signInError { ErrorCard(text: .init(title: "Couldn't sign in", detail: ErrorText.clean(signInError))) }
             }
         } footer: {
-            Text(agent.proxyAccount == nil
-                 ? "Sign in by email and add a card; you're billed daily for what the agent uses. The key is stored in this device's Keychain."
-                 : "Card, receipts, daily limit and usage are in Manage account. Sign out forgets this device's key.")
-        }
-    }
-
-    private func signIn() {
-        let server = agent.proxyServer
-        let state = AIProxy.newState()
-        signingIn = true
-        signInError = nil
-        Task {
-            defer { signingIn = false }
-            do {
-                let url = try await webAuth.authenticate(using: AIProxy.connectURL(server, state: state),
-                                                         callbackURLScheme: AIProxy.scheme, preferredBrowserSession: .shared)
-                let account = try AIProxy.parseCallback(url, state: state, server: server)
-                guard server == agent.proxyServer else { return }
-                agent.proxySignedIn(account)
-                await agent.chooseDefaultModel(for: .aiProxy)
-            } catch let e as ASWebAuthenticationSessionError where e.code == .canceledLogin {
-                // Closed by the user: nothing to say.
-            } catch {
-                signInError = error.localizedDescription
-            }
+            Text("Card, receipts, daily limit and usage are in Manage account. Sign out forgets this device's key.")
         }
     }
 
@@ -312,19 +294,6 @@ struct ProviderSettingsSheet: View {
                 status = error.localizedDescription
             }
             checking = false
-        }
-    }
-}
-
-/// One thing Nurby AI gives you, in the signed-out card.
-struct AIProxyPerk: View {
-    let symbol: String
-    let text: String
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: symbol).font(.footnote).foregroundStyle(Theme.accent).frame(width: 20)
-            Text(text).font(.subheadline).fixedSize(horizontal: false, vertical: true)
         }
     }
 }
