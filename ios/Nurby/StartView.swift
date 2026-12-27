@@ -118,7 +118,20 @@ struct StartView: View {
                 if !agent.hasKey {
                     Button(agent.provider == .aiProxy ? "Sign in" : "Add a key", action: openSettings).font(.footnote)
                 } else {
-                    Text(agent.model).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    // The model new designs start on; a tap opens Settings, where it is chosen.
+                    Button(action: openSettings) {
+                        HStack(spacing: 4) {
+                            Text(agent.model.isEmpty ? "Choose model" : agent.displayName(agent.model))
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(.tertiary)
+                        }
+                        .frame(minHeight: 34)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Model")
+                    .accessibilityValue(agent.model.isEmpty ? "None" : agent.displayName(agent.model))
+                    .accessibilityHint("Opens Settings")
                 }
                 Spacer()
                 Button(action: startWithPrompt) {
