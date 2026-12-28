@@ -136,7 +136,33 @@ final class AgentSession {
         proxyStatusError = nil
         if provider == .aiProxy { models = []; modelError = nil }
         registerDevice()
+        reportDevice()
         settingsChanged()
+    }
+
+    /// The key and device last sent to `POST key/device` (in flight, taken, or refused with a 404 by a server
+    /// from before it): not sent again while both stay the same. Any other failure clears it, so the next
+    /// status refresh tries again.
+    private var deviceReport: (key: String, device: AIProxy.Device)?
+
+    /// Tells Intelligram which device this key lives on (after sign-in, and when `GET /key` shows another
+    /// or none). Silent when it fails.
+    func reportDevice() {
+        guard let account = proxyAccount else { return }
+        let device = AIProxy.Device.current
+        if let sent = deviceReport, sent.key == account.key, sent.device == device { return }
+        deviceReport = (account.key, device)
+        let net = net
+        Task {
+            do {
+                try await AIProxy.reportDevice(device, account: account, session: net)
+                if account == proxyAccount, proxyStatus != nil { proxyStatus?.device = device }
+            } catch is AIProxy.Unavailable {
+                // An older server: nothing to tell it, and no use asking again.
+            } catch {
+                if deviceReport?.key == account.key, deviceReport?.device == device { deviceReport = nil }
+            }
+        }
     }
 
     /// Tells Intelligram where to send this account's notifications (at launch, after sign-in, when the token changes).
@@ -165,10 +191,11 @@ final class AgentSession {
         guard let account = proxyAccount else { return }
         let server = proxyServer
         do {
-            let status = try await AIProxy.status(account)
+            let status = try await AIProxy.status(account, session: net)
             guard server == proxyServer, account == proxyAccount else { return }
             proxyStatus = status
             proxyStatusError = nil
+            if AIProxy.needsReport(status.device, current: .current) { reportDevice() }
         } catch {
             guard server == proxyServer, account == proxyAccount else { return }
             if AIProxy.Failure(error) == .signedOut { proxySignOut() } else { proxyStatusError = error.localizedDescription }

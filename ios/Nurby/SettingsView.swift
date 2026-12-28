@@ -226,12 +226,12 @@ struct ProviderSettingsSheet: View {
             // Signed out (here, or the key was revoked): back to the card, which has Sign In.
             .onChange(of: agent.proxyAccount == nil) { _, out in if out, provider == .aiProxy { dismiss() } }
             .sheet(isPresented: $managing, onDismiss: { Task { await agent.refreshProxyStatus() } }) {
-                if let key = agent.proxyAccount?.key { AIProxyManageView(server: agent.proxyServer, key: key) }
+                if agent.proxyAccount != nil { AIProxyAccountView(agent: agent) }
             }
         }
     }
 
-    /// Nurby AI's account: today's spend against the limit, Manage account and Sign out.
+    /// Nurby AI's account: today's spend against the limit, Manage account (`AIProxyAccountView`) and Sign out.
     @ViewBuilder private var proxyAccount: some View {
         Section {
             HStack(spacing: 12) {
@@ -276,7 +276,7 @@ struct ProviderSettingsSheet: View {
                 .padding(.vertical, 2)
             }
         } footer: {
-            Text("Card, receipts, daily limit and usage are in Manage account. Sign out forgets this device's key.")
+            Text("Card, daily limit, usage and billing history are in Manage account. Sign out forgets this device's key.")
         }
     }
 

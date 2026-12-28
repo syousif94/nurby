@@ -65,7 +65,7 @@ struct AgentPanel<Footer: View>: View {
         .clipShape(.rect(cornerRadius: Theme.panelRadius, style: .continuous))
         .glassEffect(bare ? .identity : .regular, in: .rect(cornerRadius: Theme.panelRadius))
         .sheet(isPresented: $managing, onDismiss: { Task { await agent.refreshProxyStatus() } }) {
-            if let key = agent.proxyAccount?.key { AIProxyManageView(server: agent.proxyServer, key: key) }
+            if agent.proxyAccount != nil { AIProxyAccountView(agent: agent) }
         }
     }
 

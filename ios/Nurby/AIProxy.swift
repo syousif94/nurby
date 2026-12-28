@@ -5,7 +5,8 @@ import WebKit
 /// Intelligram: a paid, OpenRouter-compatible API the user signs in to by email (billed daily to their card).
 /// The agent talks to it with the OpenRouter client, at `{host}/api/v1` with the proxy's key.
 /// The server contract is intelligram/docs/APP_INTEGRATION.md: connect URL and callback, Live/Test servers,
-/// `/key` status, error codes and the `/manage` web view.
+/// `/key` status, error codes and the `/manage` web view. The key's device and the native account screen
+/// are in AIProxyAccount.swift and AIProxyAccountView.swift.
 enum AIProxy {
     /// Nurby's app id on the proxy, and the scheme its sign-in calls back on.
     static let app = "nurby"
@@ -152,6 +153,10 @@ enum AIProxy {
         /// `active`, `none` (no card) or `past_due`.
         var billing_status: String?
         var test_mode: Bool?
+        /// This key: its id, the app it was made for, and the device it lives on (nil until the app reports it).
+        var key_id: String?
+        var app: String?
+        var device: Device?
 
         static func decode(_ data: Data) throws -> Status {
             struct Wrapper: Decodable { let data: Status }
@@ -160,10 +165,10 @@ enum AIProxy {
     }
 
     /// The account's status; throws `Failure.signedOut` on 401 (the key was revoked or the app disconnected).
-    static func status(_ account: Account) async throws -> Status {
+    static func status(_ account: Account, session: URLSession = .shared) async throws -> Status {
         var req = URLRequest(url: account.baseURL.appending(path: "key"))
         req.setValue("Bearer \(account.key)", forHTTPHeaderField: "Authorization")
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await session.data(for: req)
         if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             let msg = (obj?["error"] as? [String: Any])?["message"] as? String
@@ -232,8 +237,8 @@ struct AIProxyTestBadge: View {
     }
 }
 
-/// The proxy's account dashboard (card, receipts, daily limit, usage, connected apps), signed in with the
-/// stored key. A fresh non-persistent web data store each time, so nothing stays behind.
+/// The proxy's account dashboard on the web (the card and receipts; all of the account on a server from
+/// before `GET /account`), signed in with the stored key. Opened from `AIProxyAccountView`. A fresh non-persistent web data store each time, so nothing stays behind.
 struct AIProxyManageView: View {
     let server: AIProxy.Server
     let key: String

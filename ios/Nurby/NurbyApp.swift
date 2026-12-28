@@ -219,6 +219,8 @@ struct RootView: View {
             // Demo hook: Settings at launch (its own window on the Mac).
             if ProcessInfo.processInfo.arguments.contains("-NurbySettings") { openSettings() }
             await resume()
+            // Who is signed in, what they spent, and which device the server has for this key (reported when it differs).
+            await agent.refreshProxyStatus()
         }
         // Intelligram finishes a model call without the app: pick the reply up when the app is back.
         .onChange(of: scenePhase) {
