@@ -712,7 +712,7 @@ struct StudioView: View {
             .onChange(of: dockWidth(1)) { showDock(dockHome) }
             .frame(height: dockHeight)
             // The panels' headers drag up and down like the top edge and the tools (`dockGrip()`).
-            .environment(\.dockGrip, DockGrip(changed: dockResize, ended: dockSettle, cancelled: {
+            .environment(\.dockGrip, DockGrip(changed: { dockResize($0) }, ended: { dockSettle($0, predicted: $1) }, cancelled: {
                 dockStart = nil
                 if dockDrag != 0 { withAnimation(.spring(duration: 0.35)) { dockDrag = 0 } }
             }))
@@ -828,12 +828,16 @@ struct StudioView: View {
             .onEnded(dockSettle)
     }
 
-    private func dockResize(_ v: DragGesture.Value) {
-        guard showSidebar, screen.height > 0 else { dockDrag = v.translation.height; return }
+    private func dockResize(_ v: DragGesture.Value) { dockResize(v.translation.height) }
+    private func dockSettle(_ v: DragGesture.Value) { dockSettle(v.translation.height, predicted: v.predictedEndTranslation.height) }
+
+    /// `moved`: how far down the drag has gone.
+    private func dockResize(_ moved: CGFloat) {
+        guard showSidebar, screen.height > 0 else { dockDrag = moved; return }
         if dockStart == nil { Haptics.grab() }
         let start = dockStart ?? dockShare
         dockStart = start
-        let want = start - v.translation.height / screen.height
+        let want = start - moved / screen.height
         let lo = 0.22, hi = 0.75
         if want < lo {
             dockShare = lo
@@ -844,13 +848,13 @@ struct StudioView: View {
         }
     }
 
-    private func dockSettle(_ v: DragGesture.Value) {
+    private func dockSettle(_ moved: CGFloat, predicted: CGFloat) {
         let off = dockOff
         withAnimation(.spring(duration: 0.35)) {
             if showSidebar {
-                if dockDrag > 80 || (dockDrag > 0 && v.predictedEndTranslation.height - v.translation.height > 150) { showSidebar = false }
+                if dockDrag > 80 || (dockDrag > 0 && predicted - moved > 150) { showSidebar = false }
             } else {
-                showSidebar = off + v.predictedEndTranslation.height < off * 0.6
+                showSidebar = off + predicted < off * 0.6
             }
             dockDrag = 0
         }
@@ -1137,8 +1141,10 @@ struct HoverChat<Panel: View>: View {
 
 /// The bottom panels' resize, handed down to the panels so their headers drag like the dock's top edge.
 struct DockGrip {
-    var changed: (DragGesture.Value) -> Void
-    var ended: (DragGesture.Value) -> Void
+    /// How far the drag has gone down (points; up is negative).
+    var changed: (CGFloat) -> Void
+    /// Where it ended, and where it was heading.
+    var ended: (_ moved: CGFloat, _ predicted: CGFloat) -> Void
     /// The system took the drag away without ending it.
     var cancelled: () -> Void
 }
@@ -1153,32 +1159,56 @@ extension EnvironmentValues {
 /// a drag that started on a button doesn't run it.
 private struct DockGripModifier: ViewModifier {
     @Environment(\.dockGrip) private var grip
-    @State private var axis: Axis?
-    @GestureState private var dragging = false
+    @State private var dragging = false
 
     func body(content: Content) -> some View {
         content
-            .disabled(axis == .vertical)
+            .disabled(dragging)
             .contentShape(.rect)
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 8, coordinateSpace: .global)
-                    .updating($dragging) { _, on, _ in on = true }
-                    .onChanged { v in
-                        if axis == nil { axis = abs(v.translation.height) > abs(v.translation.width) ? .vertical : .horizontal }
-                        if axis == .vertical { grip?.changed(v) }
-                    }
-                    .onEnded { v in
-                        if axis == .vertical { grip?.ended(v) }
-                        axis = nil
-                    },
-                isEnabled: grip != nil)
-            .onChange(of: dragging) { _, on in
-                guard !on else { return }
-                // Ended without `onEnded` (the system took the touch): let go.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                    if !dragging, axis != nil { axis = nil; grip?.cancelled() }
-                }
-            }
+            .gesture(VerticalPan(grip: grip, dragging: $dragging))
+    }
+}
+
+/// A pan that only begins when it moves up or down, so a sideways swipe on a header still pages the dock's row
+/// (a SwiftUI drag there would take the touch from the scroll view).
+private struct VerticalPan: UIGestureRecognizerRepresentable {
+    let grip: DockGrip?
+    @Binding var dragging: Bool
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+            guard let pan = g as? UIPanGestureRecognizer else { return true }
+            let v = pan.velocity(in: pan.view)
+            return abs(v.y) > abs(v.x)
+        }
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.delegate = context.coordinator
+        return pan
+    }
+
+    func updateUIGestureRecognizer(_ pan: UIPanGestureRecognizer, context: Context) {
+        pan.isEnabled = grip != nil
+    }
+
+    func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
+        // The window's space, as the dock's own handle measures: the header moves with the drag.
+        let dy = pan.translation(in: nil).y
+        switch pan.state {
+        case .began, .changed:
+            dragging = true
+            grip?.changed(dy)
+        case .ended:
+            dragging = false
+            grip?.ended(dy, dy + pan.velocity(in: nil).y * 0.25)
+        case .cancelled, .failed:
+            if dragging { dragging = false; grip?.cancelled() }
+        default: break
+        }
     }
 }
 
