@@ -262,7 +262,7 @@ struct StartView: View {
     private func run(_ work: @escaping () async -> Void) {
         busy = true
         Task {
-            agent.newChat()
+            agent.leaveDesign()
             await work()
             busy = false
             open()

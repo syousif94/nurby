@@ -95,6 +95,7 @@ struct AgentPanel<Footer: View>: View {
                         HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Working…").font(.caption).foregroundStyle(.secondary) }
                             .id("busy")
                     }
+                    ForEach(agent.queued) { q in queuedRow(q).id(q.id) }
                 }
                 .padding(.horizontal, 16).padding(.vertical, 8)
                 .frame(maxWidth: .infinity, minHeight: 0, alignment: .leading)
@@ -104,6 +105,9 @@ struct AgentPanel<Footer: View>: View {
             .simultaneousGesture(TapGesture().onEnded {
                 UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             })
+            .onChange(of: agent.queued.count) {
+                if let id = agent.queued.last?.id { withAnimation { proxy.scrollTo(id, anchor: .bottom) } }
+            }
             .onChange(of: agent.entries.count) {
                 withAnimation { proxy.scrollTo(agent.busy && agent.entries.last?.live != true ? AnyHashable("busy") : AnyHashable(agent.entries.last?.id), anchor: .bottom) }
             }
@@ -120,16 +124,15 @@ struct AgentPanel<Footer: View>: View {
         let inChat = agent.hasKey && !agent.entries.isEmpty
         return HStack(spacing: 6) {
             if inChat {
-                // A turn is stopped with the composer's button first, not by leaving.
-                Button(action: agent.newChat) { HeaderIcon(symbol: "chevron.left") }
+                // A chat that is running carries on behind the list.
+                Button(action: agent.anotherChat) { HeaderIcon(symbol: "chevron.left") }
                     .accessibilityLabel("All chats")
-                    .disabled(agent.busy)
             }
             Text("Chat").font(.headline).padding(.leading, inChat ? 4 : 12)
             Spacer(minLength: 4)
             if agent.total.promptTokens > 0 { chatCost }
             if inChat {
-                Button(action: agent.newChat) { HeaderIcon(symbol: "square.and.pencil") }
+                Button(action: agent.anotherChat) { HeaderIcon(symbol: "square.and.pencil") }
                     .accessibilityLabel("New chat")
             }
             Button(action: openSettings) { HeaderIcon(symbol: "gearshape") }.accessibilityLabel("Settings")
@@ -227,7 +230,7 @@ struct AgentPanel<Footer: View>: View {
 
     @ViewBuilder private var chatRows: some View {
         ForEach(chats) { c in
-            Button { agent.open(c) } label: {
+            Button { agent.show(c) } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "bubble.left").font(.system(size: 14)).foregroundStyle(.secondary).frame(width: 20)
                     VStack(alignment: .leading, spacing: 1) {
@@ -235,6 +238,8 @@ struct AgentPanel<Footer: View>: View {
                         Text(subtitle(c)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer(minLength: 0)
+                    // A chat whose turn is still running behind this list.
+                    if agent.runningChats.contains(c.id) { ProgressView().controlSize(.small).accessibilityLabel("Working") }
                     Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
                 }
                 .padding(.horizontal, 8).frame(height: 46)
@@ -256,6 +261,33 @@ struct AgentPanel<Footer: View>: View {
         "A cylindrical cup, 70 mm across and 90 mm tall, with 2 mm walls and a filleted rim.",
         "A phone stand: a 80 mm wide base and a back rest leaning at 65°.",
     ] }
+
+    /// A message sent while the agent works: it waits here, faint, until the agent takes it with its next
+    /// step. The cross takes it back; after a turn that was stopped or failed, Send sends it.
+    private func queuedRow(_ q: AgentSession.Queued) -> some View {
+        VStack(alignment: .trailing, spacing: 4) {
+            HStack(spacing: 6) {
+                Button { agent.unqueue(q.id) } label: {
+                    Image(systemName: "xmark.circle.fill").font(.system(size: 16)).foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28).contentShape(.rect)
+                }
+                .accessibilityLabel("Don't send")
+                Text(q.text).font(.subheadline)
+                    .padding(.horizontal, 13).padding(.vertical, 9)
+                    .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 20))
+                    .foregroundStyle(.secondary)
+            }
+            HStack(spacing: 8) {
+                Text(q.images.isEmpty ? "Queued" : "Queued, with \(q.images.count == 1 ? "a picture" : "\(q.images.count) pictures")")
+                    .font(.caption2).foregroundStyle(.secondary)
+                if !agent.busy, q.id == agent.queued.first?.id {
+                    Button("Send") { agent.sendQueued(design: design) }.font(.caption2.weight(.semibold))
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.leading, 40)
+    }
 
     @ViewBuilder private func row(_ e: AgentSession.Entry) -> some View {
         switch e.kind {

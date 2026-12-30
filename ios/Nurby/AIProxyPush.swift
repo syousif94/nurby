@@ -71,7 +71,7 @@ final class AIProxyPush: NSObject, UNUserNotificationCenterDelegate {
         }
         // The chat's turn is still in memory (the app was only suspended): it reads the reply itself when the
         // app is in front again.
-        if let agent, agent.busy, agent.chatID.uuidString == target.ref { return .noData }
+        if let agent, agent.isRunning(chat: target.ref) { return .noData }
         guard await AgentSession.storeReply(job: job) else { return .noData }
         if let id = UUID(uuidString: target.ref) { agent?.reload(chat: id) }
         return .newData
@@ -84,7 +84,7 @@ final class AIProxyPush: NSObject, UNUserNotificationCenterDelegate {
         let target = Target(notification.request.content.userInfo)
         return await MainActor.run {
             guard let target else { return [.banner, .list, .sound] }
-            if let agent = self.agent, agent.busy, agent.chatID.uuidString == target.ref { return [] }
+            if let agent = self.agent, agent.isRunning(chat: target.ref) { return [] }
             return [.banner, .list, .sound]
         }
     }

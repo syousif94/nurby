@@ -146,6 +146,14 @@ struct AgentComposer: View {
                     .frame(width: 32, height: 32).background(Theme.conflict, in: .circle)
             }
             .accessibilityLabel("Stop")
+            // A message sent while the agent works is queued for its next step.
+            if canSend {
+                Button(action: send) {
+                    Image(systemName: "arrow.up").font(.system(size: 15, weight: .bold)).foregroundStyle(.white)
+                        .frame(width: 32, height: 32).background(Theme.accent, in: .circle)
+                }
+                .accessibilityLabel("Send when the agent is ready")
+            }
         } else {
             Button(action: send) {
                 Image(systemName: "arrow.up").font(.system(size: 15, weight: .bold)).foregroundStyle(.white)
@@ -157,7 +165,7 @@ struct AgentComposer: View {
     }
 
     private func send() {
-        guard canSend, !agent.busy else { return }
+        guard canSend else { return }
         guard agent.send(draft, images: images, drawings: drawings, design: design) else { didSend(); return }
         draft = ""
         images = []

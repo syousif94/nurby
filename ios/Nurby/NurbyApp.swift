@@ -83,9 +83,20 @@ struct WindowRoot: View {
     @Binding var target: WindowTarget?
     @State private var models: Models?
 
-    @MainActor final class Models {
+    @MainActor @Observable final class Models {
         let design = DesignModel()
-        let agent = AgentSession()
+        /// The chat on screen. Another chat started while one runs gets a session of its own
+        /// (`AgentSession.anotherChat`), which takes this place.
+        var agent = AgentSession()
+
+        init() {
+            agent.group.show = { [weak self] next in
+                guard let self else { return }
+                let push = AIProxyPush.shared
+                if push.agent === self.agent { push.agent = next }
+                self.agent = next
+            }
+        }
     }
 
     var body: some View {
@@ -203,6 +214,7 @@ struct RootView: View {
             agent.askNotifications = { AIProxyPush.shared.askPermission() }
             agent.windowID = windowID
             push.agent = agent
+            // Whichever chat is on screen by then (they share the window's `group`).
             design.onDelete = { [agent] name in agent.designDeleted(name) }
             design.onRename = { [agent] old, new in agent.designRenamed(from: old, to: new) }
             if let target {
@@ -238,7 +250,7 @@ struct RootView: View {
         guard FileManager.default.fileExists(atPath: url.path) else { target = nil; return }
         switch t {
         case .design:
-            agent.newChat()
+            agent.leaveDesign()
             if await design.open(url) { inStudio = true } else { target = nil }
         case .drawing:
             if let d = try? await DrawingDocument.open(url) { drawing = d } else { target = nil }

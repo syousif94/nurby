@@ -73,6 +73,29 @@ final class AgentSession {
     private var tools: [[String: Any]] = []
     private var task: Task<Void, Never>?
 
+    /// A message sent while a turn was running: it waits until the agent takes it with its next step.
+    struct Queued: Identifiable {
+        let id = UUID()
+        var text: String
+        var images: [UIImage] = []
+        var drawings: [String] = []
+        /// What was selected when it was sent, as the bubble's caption and as the model reads it.
+        var caption: String? = nil
+        var content: String
+    }
+    private(set) var queued: [Queued] = []
+
+    /// The sessions of one window: the chat on screen, and the chats still running behind it. Each chat
+    /// that runs has a session of its own, so several can work at once.
+    @MainActor final class Group {
+        var parked: [AgentSession] = []
+        /// Puts a session on screen in place of the window's current one.
+        var show: ((AgentSession) -> Void)?
+        /// The session on screen, once the window has switched chats.
+        weak var front: AgentSession?
+    }
+    @ObservationIgnored var group = Group()
+
     // What the agent talks through and writes to (tests swap these for stubs and temporary folders).
     private let net: URLSession
     private let pending: AIProxy.PendingStore
@@ -445,9 +468,66 @@ final class AgentSession {
         stop()
         entries = []
         history = []
+        queued = []
         total = Usage()
         chatID = UUID()
         chatTitle = nil
+    }
+
+    // MARK: Several chats at once
+
+    /// A session for another chat of this window, with this one's settings.
+    private func sibling() -> AgentSession {
+        let s = AgentSession(session: net, pending: pending, chats: chatsDir)
+        s.group = group
+        s.windowID = windowID
+        s.askNotifications = askNotifications
+        s.waitActive = waitActive
+        s.retryDelay = retryDelay
+        s.models = models
+        s.tools = tools
+        return s
+    }
+
+    /// Puts `other` on screen. This session stays alive behind it while its turn runs.
+    private func hand(to other: AgentSession) {
+        group.parked.removeAll { $0 === other || !$0.busy }
+        if busy { group.parked.append(self) }
+        group.front = other
+        other.loadRecentChats()
+        group.show?(other)
+    }
+
+    /// The chats (of this window) that are in a turn right now.
+    var runningChats: Set<UUID> { Set(([self] + group.parked).filter(\.busy).map(\.chatID)) }
+
+    /// Whether this window is running the chat with this id (a notification's `ref`).
+    func isRunning(chat ref: String) -> Bool { runningChats.contains { $0.uuidString == ref } }
+
+    /// The chat panel's "new chat" and "all chats": a chat that is running carries on behind the new one.
+    func anotherChat() {
+        if busy, group.show != nil { hand(to: sibling()) } else { newChat() }
+    }
+
+    /// The chat panel opens a saved chat: the session running it if there is one, else this session
+    /// (or a new one, when this one is busy with another chat).
+    func show(_ chat: Chat) {
+        if chat.id == chatID, busy { return }
+        if let live = group.parked.first(where: { $0.busy && $0.chatID == chat.id }) { hand(to: live); return }
+        if busy, group.show != nil {
+            let s = sibling()
+            s.open(chat)
+            hand(to: s)
+        } else {
+            open(chat)
+        }
+    }
+
+    /// The window is leaving its design (the start page opens another): every chat stops.
+    func leaveDesign() {
+        for s in group.parked { s.stop() }
+        group.parked = []
+        newChat()
     }
 
     // MARK: Saved chats
@@ -473,6 +553,7 @@ final class AgentSession {
 
     /// A design was deleted: its chats go with it.
     func designDeleted(_ name: String) {
+        loadRecentChats()
         for chat in chats(for: name) { delete(chat) }
     }
 
@@ -483,8 +564,8 @@ final class AgentSession {
             obj["design"] = new
             if let data = try? JSONSerialization.data(withJSONObject: obj) { try? data.write(to: file, options: .atomic) }
         }
-        if chatDesign == old { chatDesign = new }
-        loadRecentChats()
+        for s in [self] + group.parked where s.chatDesign == old { s.chatDesign = new }
+        for s in [self] + group.parked { s.loadRecentChats() }
     }
 
     /// Pick up a saved conversation where it left off (pictures aren't kept, only their mention).
@@ -514,6 +595,7 @@ final class AgentSession {
         if history.contains(where: { ($0["content"] as? String)?.hasSuffix("[picture not kept]") == true }) {
             history = Anthropic.strippingThinking(history)
         }
+        queued = []
         chatID = chat.id
         chatTitle = obj["named"] as? String
         chatDesign = chat.design
@@ -522,8 +604,11 @@ final class AgentSession {
     func delete(_ chat: Chat) {
         try? FileManager.default.removeItem(at: chat.file ?? chatsDir.appending(path: "\(chat.id.uuidString).json"))
         pending.remove(chat: chat.id)
+        // A session still running it behind the one on screen stops (it would save the chat again).
+        for s in group.parked where s.chatID == chat.id { s.stop() }
+        group.parked.removeAll { $0.chatID == chat.id }
         if chat.id == chatID { newChat() }
-        loadRecentChats()
+        refreshLists()
     }
 
     private func saveChat() {
@@ -559,7 +644,15 @@ final class AgentSession {
         if let data = try? JSONSerialization.data(withJSONObject: obj) {
             try? data.write(to: chatsDir.appending(path: "\(chatID.uuidString).json"), options: .atomic)
         }
-        loadRecentChats()
+        // The window's other chats list this one too.
+        refreshLists()
+    }
+
+    /// Every session of the window reads the saved chats again.
+    private func refreshLists() {
+        var sessions = [self] + group.parked
+        if let front = group.front, !sessions.contains(where: { $0 === front }) { sessions.append(front) }
+        for s in sessions { s.loadRecentChats() }
     }
 
     private func loadRecentChats() {
@@ -670,9 +763,66 @@ final class AgentSession {
             + drawings.map { $0.isEmpty ? "" : "\n\n[\($0)]" }.joined()
     }
 
-    /// Sends a message; false if it couldn't be sent (busy, no key or no model), so the composer keeps it.
+    /// What a message says about the selection: the bubble's caption, and the text the model gets.
+    private func compose(_ text: String, design: DesignModel) -> (caption: String?, content: String) {
+        let picks = design.selection
+        guard !picks.isEmpty else { return (nil, text) }
+        return ("with " + picks.map(\.label).joined(separator: ", "),
+                text + "\n\n[Selected in the viewport, and set as SolidCraft's current selection: "
+                    + picks.map { p in p.context + (design.pickOrigins[p.id].map { o in o.isEmpty ? "" : ", made by " + o.map { "\"\($0.name)\"" }.joined(separator: " and ") } ?? "") }.joined(separator: "; ") + ". Face and edge indices are the ones select.set and inspect_design use.]")
+    }
+
+    /// A user turn with pictures.
+    private static func pictureMessage(_ content: String, images: [UIImage], drawings: [String]) -> [String: Any] {
+        let content = content + "\n\n[\(images.count == 1 ? "An image is" : "\(images.count) images are") attached. A picture of the viewport, "
+            + "possibly with pen markup drawn on it, shows what the person is pointing at.]"
+            + drawingContext(drawings)
+        var parts: [[String: Any]] = [["type": "text", "text": content]]
+        for img in images {
+            if let url = dataURL(img) { parts.append(["type": "image_url", "image_url": ["url": url]]) }
+        }
+        return ["role": "user", "content": parts]
+    }
+
+    /// Hands the messages sent during the turn to the model: after a step's tool results (`during`), or
+    /// when the turn would have ended. False when there are none (or a question is waiting for its answer).
+    private func takeQueued(during: Bool) -> Bool {
+        guard !queued.isEmpty, openQuestions.isEmpty else { return false }
+        for q in queued {
+            entries.append(.init(kind: .user, text: q.text, context: q.caption, images: q.images))
+            let content = (during ? "[Sent while you were working. Take it into account and carry on.]\n\n" : "") + q.content
+            history.append(q.images.isEmpty ? ["role": "user", "content": content] : Self.pictureMessage(content, images: q.images, drawings: q.drawings))
+        }
+        queued = []
+        return true
+    }
+
+    /// Take a queued message back before the agent has read it.
+    func unqueue(_ id: UUID) { queued.removeAll { $0.id == id } }
+
+    /// Sends what is still queued after a turn that was stopped or failed.
+    func sendQueued(design: DesignModel) {
+        guard !busy, !queued.isEmpty else { return }
+        let first = queued.removeFirst()
+        if !begin(first.text, images: first.images, drawings: first.drawings, design: design) { queued.insert(first, at: 0) }
+    }
+
+    /// Sends a message; false if it couldn't be sent (no key or no model), so the composer keeps it. While a
+    /// turn is running the message is queued: the agent gets it with its next step, and carries on.
     @discardableResult
     func send(_ text: String, images: [UIImage] = [], drawings: [String] = [], design: DesignModel) -> Bool {
+        guard busy || !queued.isEmpty else { return begin(text, images: images, drawings: drawings, design: design) }
+        var text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty && !images.isEmpty { text = drawings.isEmpty ? "Here is a picture." : "Make what I drew." }
+        guard !text.isEmpty else { return false }
+        let said = compose(text, design: design)
+        queued.append(Queued(text: text, images: images, drawings: drawings, caption: said.caption, content: said.content))
+        // Nothing is running (the last turn was stopped or failed): the queue goes out now, oldest first.
+        if !busy { sendQueued(design: design) }
+        return true
+    }
+
+    private func begin(_ text: String, images: [UIImage] = [], drawings: [String] = [], design: DesignModel) -> Bool {
         var text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty && !images.isEmpty { text = drawings.isEmpty ? "Here is a picture." : "Make what I drew." }
         guard !text.isEmpty, !busy else { return false }
@@ -685,15 +835,10 @@ final class AgentSession {
             entries.append(.init(kind: .error, text: "Pick a model first.", action: .settings))
             return false
         }
-        let picks = design.selection
-        let caption = picks.isEmpty ? nil : "with " + picks.map(\.label).joined(separator: ", ")
-        entries.append(.init(kind: .user, text: text, context: caption, images: images))
+        let said = compose(text, design: design)
+        var content = said.content
+        entries.append(.init(kind: .user, text: text, context: said.caption, images: images))
         chatDesign = design.name
-        var content = text
-        if !picks.isEmpty {
-            content += "\n\n[Selected in the viewport, and set as SolidCraft's current selection: "
-                + picks.map { p in p.context + (design.pickOrigins[p.id].map { o in o.isEmpty ? "" : ", made by " + o.map { "\"\($0.name)\"" }.joined(separator: " and ") } ?? "") }.joined(separator: "; ") + ". Face and edge indices are the ones select.set and inspect_design use.]"
-        }
         // The agent asked something (`ask_user`): this message is that call's result.
         let asked = openQuestions
         for id in asked { history.append(["role": "tool", "tool_call_id": id, "content": content]) }
@@ -702,14 +847,7 @@ final class AgentSession {
         } else {
             // Tool results are text only: with an answer, the pictures follow it as a turn of their own.
             if !asked.isEmpty { content = "[Sent with my answer.]" }
-            content += "\n\n[\(images.count == 1 ? "An image is" : "\(images.count) images are") attached. A picture of the viewport, "
-                + "possibly with pen markup drawn on it, shows what the person is pointing at.]"
-                + Self.drawingContext(drawings)
-            var parts: [[String: Any]] = [["type": "text", "text": content]]
-            for img in images {
-                if let url = Self.dataURL(img) { parts.append(["type": "image_url", "image_url": ["url": url]]) }
-            }
-            history.append(["role": "user", "content": parts])
+            history.append(Self.pictureMessage(content, images: images, drawings: drawings))
         }
         if provider == .aiProxy {
             askNotifications?()
@@ -772,6 +910,11 @@ final class AgentSession {
             }
             self?.saveChat()
             if !Task.isCancelled { self?.nameChat() }
+            // What was sent too late for the turn to take starts the next one, unless the turn failed
+            // (then it waits, to be sent or taken back).
+            if !Task.isCancelled, let self, !self.busy {
+                if case .error = self.entries.last?.kind {} else { self.sendQueued(design: design) }
+            }
         }
     }
 
@@ -941,7 +1084,11 @@ final class AgentSession {
                     Task { await jobs.ack(job) }
                 }
             }
-            if calls.isEmpty { return }
+            if calls.isEmpty {
+                // The person wrote again while this ran: the turn goes on with that.
+                if takeQueued(during: false) { continue }
+                return
+            }
             if let name = turn.missingDesign {
                 entries.append(.init(kind: .error, text: "The design \"\(name)\" isn't on this device any more, so the agent stopped here."))
                 return
@@ -1005,6 +1152,8 @@ final class AgentSession {
                 }
             }
             if changed { turnChanged = true; await design.refresh() }
+            // What the person wrote while these ran goes to the model with their results.
+            if !Task.isCancelled { _ = takeQueued(during: true) }
         }
         entries.append(.init(kind: .error, text: "Stopped after \(maxSteps) steps, to check in with you.", action: .carryOn))
     }
@@ -1052,6 +1201,8 @@ final class AgentSession {
         for step in pending.all() where only == nil || step.chat == only {
             // Another window has the step's design open: it carries the step on. And one window at a time per step.
             if let window = windowID, OpenWindows.shared.designElsewhere(named: step.design, than: window) { continue }
+            // A chat running behind the one on screen is reading its own reply.
+            if group.parked.contains(where: { $0.busy && $0.chatID == step.chat }) { continue }
             guard Self.resumingChats.insert(step.chat).inserted else { continue }
             defer { Self.resumingChats.remove(step.chat) }
             guard let account = step.server == proxyServer ? proxyAccount : AIProxy.account(step.server), let chat = chat(step.chat) else {
@@ -1104,6 +1255,8 @@ final class AgentSession {
     /// before the response's headers came). True when the chat is open.
     func openChat(ref: String, job: String?, design: DesignModel) async -> Bool {
         guard let id = UUID(uuidString: ref) else { return false }
+        // The chat is running behind the one on screen: bring it forward.
+        if chatID != id, let live = group.parked.first(where: { $0.busy && $0.chatID == id }) { hand(to: live); return true }
         if busy { return chatID == id }
         if let job, pending.step(chat: id) == nil { await adopt(job, chat: id) }
         if await resumePending(design: design, chat: id) { return true }
