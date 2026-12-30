@@ -120,13 +120,12 @@ final class DesignModel {
     var workspacePath: String? { workspace ?? path }
 
     /// Where designs, exports and imports live, as in Traces: ~/Documents/Nurby on the Mac, the app's
-    /// Documents folder (shown in Files) on iPhone and iPad.
+    /// iCloud Drive folder on iPhone and iPad (`FilesFolder`: its own Documents folder with iCloud off).
     static let filesDir: URL = {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         #if targetEnvironment(macCatalyst)
-        return docs.appending(path: "Nurby", directoryHint: .isDirectory)
+        return FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appending(path: "Nurby", directoryHint: .isDirectory)
         #else
-        return docs
+        return FilesFolder.url
         #endif
     }()
     static let designsDir = filesDir.appending(path: "Designs", directoryHint: .isDirectory)

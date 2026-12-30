@@ -31,11 +31,17 @@ targets:
     templates: [NurbyApp]
     # Push notifications (AI Proxy tells the device when a reply finished without the app). The Mac app is
     # signed ad hoc or with Developer ID and no profile, which can't carry the push entitlement, so only this target has it.
+    # iCloud: the app's container (iCloud Drive ▸ Nurby), where designs are kept (`FilesFolder`).
     settings:
       base:
+        # SelfStore archives with Xcode's automatic signing, which needs a team; without one it re-signs
+        # the app itself, and that drops the iCloud container.
+        DEVELOPMENT_TEAM: 5E7D5R7C83
+        CODE_SIGN_STYLE: Automatic
         CODE_SIGN_ENTITLEMENTS: Nurby.entitlements
         # The rest of Info.plist is generated (INFOPLIST_KEY_…) and merged into this file, which only adds
-        # UIBackgroundModes: remote-notification (Xcode has no INFOPLIST_KEY for it that works here) and the DXF and DWG document types.
+        # UIBackgroundModes: remote-notification (Xcode has no INFOPLIST_KEY for it that works here), the iCloud Drive folder
+        # (NSUbiquitousContainers) and the DXF and DWG document types.
         INFOPLIST_FILE: Nurby-Info.plist
     scheme:
       testTargets: [NurbyTests]

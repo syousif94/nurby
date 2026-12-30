@@ -314,11 +314,10 @@ struct DrawingMeasure: Identifiable, Codable, Equatable {
 
     /// Drawings, beside Designs in `DesignModel.filesDir` (worked out again here: this is used off the main actor).
     nonisolated static let dir: URL = {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         #if targetEnvironment(macCatalyst)
-        return docs.appending(path: "Nurby/Drawings", directoryHint: .isDirectory)
+        return FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appending(path: "Nurby/Drawings", directoryHint: .isDirectory)
         #else
-        return docs.appending(path: "Drawings", directoryHint: .isDirectory)
+        return FilesFolder.url.appending(path: "Drawings", directoryHint: .isDirectory)
         #endif
     }()
 

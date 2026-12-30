@@ -192,7 +192,7 @@ SolidCraft's `expr.evaluate` via `DesignModel.evaluate`, cached in `evaluations`
 primitive ghost uses the same values, so sizes and placements written as expressions draw too.
 Keyboard: while one covers the screen (`keyboardWillChangeFrame`, measured against the screen, so a hardware keyboard's bar or a
 stale one after rotating doesn't count) a Done strip sits over it (`StudioView.keyboardDone`, `safeAreaInset`, light blur).
-Files live where Traces keeps its library: the app's Documents folder on iPhone/iPad, ~/Documents/Nurby on the Mac (`DesignModel.filesDir`).
+Files live where Traces keeps its library: on iPhone/iPad the app's iCloud container `iCloud.com.sammy.nurby` (iCloud Drive ▸ Nurby; `FilesFolder`, which moves what the app's own Documents held into it the first time iCloud answers, and falls back to the app's own Documents with iCloud Drive off or in a build SelfStore re-signed itself, which has no container), ~/Documents/Nurby on the Mac (`DesignModel.filesDir`). The iOS target has `DEVELOPMENT_TEAM` so SelfStore signs it with Xcode; the Mac app has no iCloud entitlement. Not yet checked on a device against iCloud Drive.
 The Mac app is the iPad app through Mac Catalyst (`Nurby-Mac` target; the xcframework has a macabi slice).
 Pointer hover (Mac, iPad trackpad/Pencil): in a sketch,
 the drawing tools show the snap, its guides and the line / rectangle / circle a click would finish (`SketchController.pointer`, `UIHoverGestureRecognizer`).
