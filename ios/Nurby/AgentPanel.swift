@@ -42,7 +42,7 @@ struct AgentPanel<Footer: View>: View {
                 .padding(12)
             } else if !agent.hasKey {
                 // The intro scrolls under the header, from the panel's top edge down.
-                connect.padding(.trailing, cameraClearance).overlay(alignment: .top) { header.padding(12) }
+                connect.padding(.trailing, cameraClearance).overlay(alignment: .top) { header.padding(12).dockGrip() }
             } else {
                 // The list of chats and a chat are two pages: opening one pushes it in from the right, back
                 // slides the list in again from the left. Both fill the panel: the header's buttons and the
@@ -56,7 +56,8 @@ struct AgentPanel<Footer: View>: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .animation(.snappy(duration: 0.3), value: agent.entries.isEmpty)
-                .safeAreaInset(edge: .top, spacing: 0) { header.padding(.horizontal, 12).padding(.top, 12).padding(.bottom, 4) }
+                // Docked along the bottom, the header and the margin around it drag up and down to resize the panels.
+                .safeAreaInset(edge: .top, spacing: 0) { header.padding(.horizontal, 12).padding(.top, 12).padding(.bottom, 4).dockGrip() }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     footer.padding(.trailing, cameraClearance).padding(.horizontal, 12).padding(.bottom, 12).padding(.top, 4)
                 }

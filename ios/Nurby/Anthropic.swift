@@ -76,6 +76,8 @@ struct ModelInfo: Identifiable, Hashable {
     var supportsAdaptiveThinking = false
     /// Dollars per million tokens, when known.
     var price: Price? = nil
+    /// How many tokens the model takes in, when its list says (auto-compaction's threshold).
+    var contextLength: Int? = nil
 
     var shortName: String { name.split(separator: ":").last.map { $0.trimmingCharacters(in: .whitespaces) } ?? name }
 }
@@ -118,7 +120,7 @@ enum Anthropic {
                 out.append(ModelInfo(id: id, name: m["display_name"] as? String ?? id,
                                      acceptsImages: caps == nil ? true : supported("image_input"),
                                      supportsEffort: supported("effort"), supportsAdaptiveThinking: adaptive(caps),
-                                     price: Price.claude(id)))
+                                     price: Price.claude(id), contextLength: m["max_input_tokens"] as? Int))
             }
             after = (obj["has_more"] as? Bool ?? false) ? obj["last_id"] as? String : nil
         } while after != nil

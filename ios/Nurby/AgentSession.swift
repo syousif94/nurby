@@ -126,6 +126,11 @@ final class AgentSession {
         UserDefaults.standard.string(forKey: AgentSession.defaultsKey("model", p)).map { (p, $0) } })
     private var recents: [Provider: [String]] = Dictionary(uniqueKeysWithValues: Provider.allCases.map { p in
         (p, UserDefaults.standard.stringArray(forKey: AgentSession.defaultsKey("recentModels", p)) ?? []) })
+    private var compactors: [Provider: String] = AgentSession.savedCompactors()
+    private static func savedCompactors() -> [Provider: String] {
+        Dictionary(uniqueKeysWithValues: Provider.allCases.compactMap { p in
+            UserDefaults.standard.string(forKey: "compactModel.\(p.rawValue)").map { (p, $0) } })
+    }
 
     /// OpenRouter keeps the original UserDefaults names, so existing settings carry over.
     private static func defaultsKey(_ name: String, _ p: Provider) -> String { p == .openRouter ? name : "\(name).\(p.rawValue)" }
@@ -264,6 +269,15 @@ final class AgentSession {
         settingsChanged()
     }
 
+    /// The model that writes the summary when a long chat is compacted on this provider (Settings); empty:
+    /// the chat's own model.
+    func compactModel(for p: Provider) -> String { compactors[p] ?? "" }
+    func setCompactModel(_ id: String, for p: Provider) {
+        compactors[p] = id.isEmpty ? nil : id
+        UserDefaults.standard.set(id.isEmpty ? nil : id, forKey: "compactModel.\(p.rawValue)")
+        settingsChanged()
+    }
+
     // MARK: Settings shared between windows
 
     /// Every window has an agent of its own (the Mac's Settings window too): a change to the provider, a key,
@@ -314,6 +328,8 @@ final class AgentSession {
         let newRecents = Dictionary(uniqueKeysWithValues: Provider.allCases.map { p in
             (p, UserDefaults.standard.stringArray(forKey: AgentSession.defaultsKey("recentModels", p)) ?? []) })
         if newRecents != recents { recents = newRecents }
+        let newCompactors = Self.savedCompactors()
+        if newCompactors != compactors { compactors = newCompactors }
     }
     /// The last few models used with this provider, newest first (the composer's quick model menu).
     var recentModels: [String] { recents[provider] ?? [] }
@@ -446,6 +462,12 @@ final class AgentSession {
     }
 
     private let maxSteps = 60
+    /// The size of the last call's conversation as the provider counted it, and how long the history was then.
+    @ObservationIgnored private var counted: (messages: Int, tokens: Int)?
+    /// A compaction that failed: not tried again until the history has grown past this.
+    @ObservationIgnored private var compactAfter = 0
+    /// Tests: compact past this many tokens instead of the model's own limit.
+    @ObservationIgnored var compactLimit: Int?
     private let maxToolText = 24_000
 
     /// `proxy` and `model` (tests): an Intelligram sign-in to use instead of the Keychain's.
@@ -937,6 +959,10 @@ final class AgentSession {
             if Task.isCancelled { return }
             let from = start
             start = .fresh
+            if case .fresh = from {
+                await compact(turn)
+                if Task.isCancelled { return }
+            }
             var message: [String: Any] = [:]
             // The model's thinking streams into one row per call, opened by its first piece.
             var thinking: UUID?
@@ -1060,6 +1086,7 @@ final class AgentSession {
                 if let raw = message["_anthropic"] { kept["_anthropic"] = raw }
                 if !calls.isEmpty { kept["tool_calls"] = calls }
                 history.append(kept)
+                if let usage, usage.promptTokens > 0 { counted = (history.count, usage.promptTokens + usage.output) }
                 // No reply text: the step's cost goes on its first tool call.
                 var replied = false
                 // The model searched the web on the way (OpenRouter ran it): a row with what it found.
@@ -1156,6 +1183,61 @@ final class AgentSession {
             if !Task.isCancelled { _ = takeQueued(during: true) }
         }
         entries.append(.init(kind: .error, text: "Stopped after \(maxSteps) steps, to check in with you.", action: .carryOn))
+    }
+
+    // MARK: Auto-compaction
+
+    /// About how many tokens the next call sends: the last call's own count plus what was added since.
+    private var historyTokens: Int {
+        guard let counted, counted.messages <= history.count else { return Compaction.estimate(history[...]) }
+        return counted.tokens + Compaction.estimate(history[counted.messages...])
+    }
+
+    /// Before a model call: when the history has grown close to the model's context window, a model writes up
+    /// the history and the summary takes its place; the person's message it ends with, when short, is kept after
+    /// the summary word for word. A failed summary leaves the history as it was.
+    private func compact(_ turn: Turn) async {
+        let limit = compactLimit ?? Compaction.limit(window: info(turn.model)?.contextLength)
+        guard history.count > 2, history.count >= compactAfter, turn.model != AIProxy.echoModel || compactLimit != nil,
+              historyTokens > limit else { return }
+        let keep = Compaction.keepFrom(history, room: limit / 3)
+        let tail = Array(history[keep...])
+        let wanted = compactModel(for: turn.provider)
+        let model = wanted.isEmpty ? turn.model : wanted
+        let row = Entry(kind: .tool(ok: true), text: "compacting the conversation…", live: true)
+        entries.append(row)
+        var i: Int? { entries.lastIndex { $0.id == row.id } }
+        let asked: [[String: Any]] = [["role": "user", "content": "The transcript to summarize:\n\n" + Compaction.transcript(history[..<keep])]]
+        do {
+            let reply: [String: Any]
+            switch turn.provider {
+            case .anthropic:
+                // No thinking or extra effort: it is a write-up, not modelling.
+                let m = ModelInfo(id: model, name: model, acceptsImages: false, price: info(model)?.price)
+                reply = try await Anthropic.complete(key: turn.key, model: m, system: Compaction.system, history: asked, tools: [])
+            case .openRouter, .openAI, .aiProxy:
+                let base = turn.provider == .openAI ? OpenRouter.openAIBase : turn.account?.baseURL ?? OpenRouter.base
+                reply = try await OpenRouter.complete(base: base, service: turn.provider.title, key: turn.key, model: model, price: info(model)?.price,
+                                                      messages: [["role": "system", "content": Compaction.system]] + asked, tools: [],
+                                                      openAI: turn.provider == .openAI, session: net)
+            }
+            if Task.isCancelled { if let i { entries.remove(at: i) }; return }
+            let summary = (reply["content"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !summary.isEmpty else { throw Anthropic.APIError(message: "The model wrote no summary.") }
+            let usage = reply["_usage"] as? Usage
+            if let usage { add(usage) }
+            history = [Compaction.message(summary, midTask: tail.isEmpty)] + tail
+            counted = nil
+            compactAfter = 0
+            if let i {
+                entries[i] = .init(kind: .tool(ok: true), text: "compacted the conversation", result: summary, usage: usage)
+            }
+        } catch {
+            if let i { entries.remove(at: i) }
+            if Task.isCancelled { return }
+            // Carry on with the whole history; try again once it has grown some more.
+            compactAfter = history.count + 8
+        }
     }
 
     // MARK: Intelligram background requests

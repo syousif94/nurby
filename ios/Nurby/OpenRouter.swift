@@ -54,7 +54,7 @@ enum OpenRouter {
         }
         var acceptsImages: Bool { architecture?.input_modalities?.contains("image") ?? false }
         var supportsTools: Bool { supported_parameters?.contains("tools") ?? false }
-        var info: ModelInfo { ModelInfo(id: id, name: name, acceptsImages: acceptsImages, price: price) }
+        var info: ModelInfo { ModelInfo(id: id, name: name, acceptsImages: acceptsImages, price: price, contextLength: context_length) }
     }
 
     struct APIError: LocalizedError {

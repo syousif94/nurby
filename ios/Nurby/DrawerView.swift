@@ -117,6 +117,8 @@ struct DrawerView: View {
                     .accessibilityLabel("Hide panels")
             }
             .tint(.primary)
+            // Docked along the bottom, the header (and the panel's margin above it) drags to resize the panels.
+            .padding(.top, 12).dockGrip().padding(.top, -12)
 
             GlassTabs(tabs: DrawerTab.allCases, selection: $tab) { $0.rawValue }
 

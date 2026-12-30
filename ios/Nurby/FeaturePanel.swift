@@ -117,7 +117,7 @@ struct FeaturePanel: View {
         }
         .scrollBounceBehavior(.basedOnSize)
         // The form scrolls under the header, blurred by the scroll edge effect.
-        .safeAreaBar(edge: .top, spacing: 0) { header }
+        .safeAreaBar(edge: .top, spacing: 0) { header.dockGrip() }
         .scrollEdgeEffectStyle(.hard, for: .top)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onChange(of: design.selection) { old, new in

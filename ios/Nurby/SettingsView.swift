@@ -115,6 +115,8 @@ struct ModelPickerSheet: View {
     let provider: Provider
     /// Called when a model is picked, before the sheet closes.
     var picked: () -> Void = {}
+    /// Picks the provider's compaction model (what writes the summary of a long chat) instead of its chat model.
+    var compaction = false
     @Environment(\.dismiss) private var dismiss
     @State private var search = ""
     /// The models of a provider the agent isn't running on (its own list is `agent.models`).
@@ -123,17 +125,38 @@ struct ModelPickerSheet: View {
 
     private var models: [ModelInfo] { provider == agent.provider ? agent.models : explored }
     private var modelError: String? { provider == agent.provider ? agent.modelError : exploredError }
+    private var chosen: String { compaction ? agent.compactModel(for: provider) : agent.model(for: provider) }
 
     var body: some View {
         NavigationStack {
             List {
+                if compaction {
+                    Section {
+                        Button { agent.setCompactModel("", for: provider); picked(); dismiss() } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("Same as the chat").foregroundStyle(.primary)
+                                    Text("The model the chat runs on writes the summary.").font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer(minLength: 8)
+                                if chosen.isEmpty { Image(systemName: "checkmark").foregroundStyle(Theme.accent) }
+                            }
+                            .padding(.vertical, 2)
+                            .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
                 Section {
                     if models.isEmpty && modelError == nil {
                         HStack { ProgressView(); Text("Loading models…").foregroundStyle(.secondary) }
                     }
                     if let e = modelError { ErrorCard(text: ErrorText(e)).listRowInsets(EdgeInsets()) }
                     ForEach(filtered) { m in
-                        Button { agent.pickModel(m.id, for: provider); picked(); dismiss() } label: {
+                        Button {
+                            if compaction { agent.setCompactModel(m.id, for: provider) } else { agent.pickModel(m.id, for: provider) }
+                            picked(); dismiss()
+                        } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(m.name).foregroundStyle(.primary)
@@ -141,7 +164,7 @@ struct ModelPickerSheet: View {
                                     if let price = m.price { PriceTag(price: price).padding(.top, 1) }
                                 }
                                 Spacer(minLength: 8)
-                                if agent.model(for: provider) == m.id { Image(systemName: "checkmark").foregroundStyle(Theme.accent) }
+                                if chosen == m.id { Image(systemName: "checkmark").foregroundStyle(Theme.accent) }
                             }
                             .padding(.vertical, 2)
                             .contentShape(.rect)
@@ -151,7 +174,7 @@ struct ModelPickerSheet: View {
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) { FloatingSearch(text: $search, prompt: "Search models") }
-            .navigationTitle("\(provider.title) model")
+            .navigationTitle(compaction ? "Compaction model" : "\(provider.title) model")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .task { await load() }
@@ -169,7 +192,6 @@ struct ModelPickerSheet: View {
 
     private var filtered: [ModelInfo] {
         let q = search.trimmingCharacters(in: .whitespaces)
-        let chosen = agent.model(for: provider)
         let list = q.isEmpty ? models : models.filter { $0.name.localizedCaseInsensitiveContains(q) || $0.id.localizedCaseInsensitiveContains(q) }
         let sorted = list.filter { $0.id == chosen } + list.filter { $0.id != chosen }
         return Array(sorted.prefix(200))
@@ -185,6 +207,13 @@ struct ProviderSettingsSheet: View {
     @State private var key = ""
     @State private var status: String?
     @State private var checking = false
+    @State private var pickingCompactor = false
+
+    /// The model that writes the summary when a long chat is compacted, by name when the list is loaded.
+    private var compactor: String {
+        let id = agent.compactModel(for: provider)
+        return id.isEmpty ? "Same as the chat" : provider == agent.provider ? agent.displayName(id) : id
+    }
 
     var body: some View {
         NavigationStack {
@@ -210,7 +239,24 @@ struct ProviderSettingsSheet: View {
                         Text("Stored in this device's Keychain and sent only to \(provider.host). Get one at [\(provider.keysLabel)](\(provider.keysURL.absoluteString)).")
                     }
                 }
+                Section {
+                    Button { pickingCompactor = true } label: {
+                        HStack {
+                            Text("Compaction model").foregroundStyle(.primary)
+                            Spacer(minLength: 12)
+                            Text(compactor).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                        }
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                } header: {
+                    Text("Long chats")
+                } footer: {
+                    Text("When a chat nears what its model can take in, the earlier part is replaced by a summary so the chat can go on. This model writes it; a small, fast one keeps it cheap.")
+                }
             }
+            .sheet(isPresented: $pickingCompactor) { ModelPickerSheet(agent: agent, provider: provider, compaction: true) }
             .navigationTitle(provider.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
