@@ -376,8 +376,9 @@ struct DrawingMeasure: Identifiable, Codable, Equatable {
     /// Every drawing in Drawings, the last opened first.
     nonisolated static func saved() -> [SavedDrawing] {
         let urls = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-        return urls.filter(isDrawing)
-            .map { SavedDrawing(url: $0, modified: (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) }
+        // (One still in iCloud is listed under its own name: `CloudSync`.)
+        return urls.filter { isDrawing(CloudSync.real($0)) }
+            .map { SavedDrawing(url: CloudSync.real($0), modified: (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) }
             .sorted { $0.modified > $1.modified }
     }
 

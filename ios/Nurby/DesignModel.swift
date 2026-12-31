@@ -1108,12 +1108,12 @@ final class DesignModel {
 
     struct SavedDesign: Identifiable, Hashable { var id: URL { url }; let url: URL; let modified: Date; var name: String { url.deletingPathExtension().lastPathComponent } }
 
-    /// Every design in Designs, newest first.
+    /// Every design in Designs, newest first: also ones still in iCloud (`CloudSync`), under their own names.
     static func savedDesigns() -> [SavedDesign] {
         let fm = FileManager.default
         let urls = (try? fm.contentsOfDirectory(at: designsDir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-        return urls.filter { $0.pathExtension.lowercased() == "sc" }
-            .map { SavedDesign(url: $0, modified: (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) }
+        return urls.filter { CloudSync.real($0).pathExtension.lowercased() == "sc" }
+            .map { SavedDesign(url: CloudSync.real($0), modified: (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) }
             .sorted { $0.modified > $1.modified }
     }
 

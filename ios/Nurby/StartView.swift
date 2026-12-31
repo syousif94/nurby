@@ -29,7 +29,12 @@ struct StartView: View {
     @State private var busy = false
     @State private var renaming: DesignModel.SavedDesign?
     @State private var newName = ""
+    /// A design or drawing still in iCloud was tapped: it opens when it is here.
+    @State private var fetching: Task<Void, Never>?
     @FocusState private var promptFocused: Bool
+
+    /// The folders whose files the page lists.
+    private static var cloudFolders: [URL] { [DesignModel.designsDir, DrawingDocument.dir] }
 
     private let columns = [GridItem(.adaptive(minimum: 170, maximum: 260), spacing: 16)]
 
@@ -89,6 +94,10 @@ struct StartView: View {
         .onChange(of: scenePhase) { if scenePhase == .active { reload() } }
         .onChange(of: OpenWindows.shared.shown) { reload() }
         .task { await design.seedDemoIfNeeded(); reload() }
+        // Which files iCloud is still bringing down or sending up; one another device made shows up.
+        .task { await CloudSync.shared.watch { Self.cloudFolders } }
+        .onChange(of: CloudSync.shared.states) { reload() }
+        .onDisappear { fetching?.cancel() }
     }
 
     private var header: some View {
@@ -228,6 +237,7 @@ struct StartView: View {
 
     /// Read a DXF or DWG (a picked file is copied into Drawings first) and show it.
     private func showDrawing(_ url: URL) {
+        guard here(url, then: { showDrawing(url) }) else { return }
         if let openInWindow, shownElsewhere(.drawing(url)) { openInWindow(.drawing(url)); closeWindow(); return }
         busy = true
         Task {
@@ -237,7 +247,19 @@ struct StartView: View {
         }
     }
 
+    /// Whether a file is on this device. One still in iCloud is asked for instead (its card shows it
+    /// coming down), and `then` runs when it is here.
+    private func here(_ url: URL, then: @escaping () -> Void) -> Bool {
+        fetching?.cancel()
+        guard !CloudSync.shared.isLocal(url) else { return true }
+        fetching = Task {
+            if await CloudSync.shared.bringDown(url, in: Self.cloudFolders) { reload(); then() }
+        }
+        return false
+    }
+
     private func openDesign(_ d: DesignModel.SavedDesign) {
+        guard here(d.url, then: { openDesign(d) }) else { return }
         // Open in another window: that window comes forward (two sessions on one file would save over each other).
         if let openInWindow, shownElsewhere(.design(d.url)) { openInWindow(.design(d.url)); closeWindow(); return }
         if d.url.path == design.path { open(); return }
@@ -279,11 +301,16 @@ private struct DesignCard: View {
             ZStack {
                 RoundedRectangle(cornerRadius: 18, style: .continuous).fill(.background.opacity(scheme == .dark ? 0.25 : 0.6))
                 let _ = Thumbnails.updates.count   // redraw when a picture is written
-                if let img = Thumbnails.image(for: design.url) {
-                    Image(uiImage: img).resizable().scaledToFit().padding(8)
-                } else {
-                    Image(systemName: "cube.transparent").font(.system(size: 36, weight: .light)).foregroundStyle(.tertiary)
+                let cloud = CloudSync.shared.state(of: design.url)
+                Group {
+                    if let img = Thumbnails.image(for: design.url) {
+                        Image(uiImage: img).resizable().scaledToFit().padding(8)
+                    } else {
+                        Image(systemName: "cube.transparent").font(.system(size: 36, weight: .light)).foregroundStyle(.tertiary)
+                    }
                 }
+                .opacity(cloud?.isLocal == false ? 0.45 : 1)
+                if let cloud { CloudBadge(state: cloud).padding(8).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing) }
             }
             .aspectRatio(4 / 3, contentMode: .fit)
             VStack(alignment: .leading, spacing: 2) {
@@ -310,6 +337,7 @@ private struct DrawingCard: View {
                 Text(drawing.modified, format: .relative(presentation: .named)).font(.caption).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
+            if let cloud = CloudSync.shared.state(of: drawing.url) { CloudBadge(state: cloud) }
         }
         .padding(10)
         .glassEffect(in: .rect(cornerRadius: 22))
